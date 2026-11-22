@@ -1,0 +1,221 @@
+// Orbit UXR —— 插件路由接线测试（假 ctx + 真 http/WebSocket）
+//
+// 不启动 DSH，也能验证：
+//   ctx.webServer.register / registerUpgrade 注册了什么路径
+//   /orbit/scrcpy、/orbit/scrcpy/stop 的返回
+//   /orbit/stream：握手认证 → config 文本帧 → 二进制 H264 帧 → 上行触摸 → 控制通道字节
+
+import assert from 'node:assert/strict'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { apply } from '../lib/index.js'
+import { freePort } from '../src/scrcpy/session.js'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(here, '..')
+
+function makeCtx() {
+  const routes = new Map()
+  const upgrades = new Map()
+  const disposers = []
+  const ctx = {
+    connection: { requestRejection: () => undefined },
+    webServer: {
+      register(route) {
+        routes.set(route.path, route.handler)
+        return () => routes.delete(route.path)
+      },
+      registerUpgrade(route) {
+        upgrades.set(route.path, route.handler)
+        return () => upgrades.delete(route.path)
+      },
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return () => {
+        dispose()
+      }
+    },
+  }
+  return { ctx, routes, upgrades, disposeAll: () => disposers.forEach((fn) => fn()) }
+}
+
+function request(port, method, routePath, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+    const req = http.request(
+      { port, host: '127.0.0.1', method, path: routePath, headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {} },
+      (res) => {
+        let raw = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => {
+          raw += chunk
+        })
+        res.on('end', () => {
+          let json = null
+          try {
+            json = JSON.parse(raw)
+          } catch {
+            json = raw
+          }
+          resolve({ status: res.statusCode, json })
+        })
+      },
+    )
+    req.on('error', reject)
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+function waitFor(condition, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs
+    const tick = () => {
+      let ok = false
+      try {
+        ok = condition()
+      } catch {
+        ok = false
+      }
+      if (ok) {
+        resolve()
+        return
+      }
+      if (Date.now() > deadline) {
+        reject(new Error('waitFor 超时'))
+        return
+      }
+      setTimeout(tick, 20)
+    }
+    tick()
+  })
+}
+
+test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-plugin-'))
+  const stateFile = path.join(dir, 'state.json')
+  const controlFile = path.join(dir, 'control.log')
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${path.join(here, 'fixtures', 'fake-adb.mjs')}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const saved = {
+    ORBIT_ADB: process.env.ORBIT_ADB,
+    ORBIT_SCRCPY_LOGS: process.env.ORBIT_SCRCPY_LOGS,
+  }
+  process.env.ORBIT_ADB = fakeAdb
+  process.env.FAKE_ADB_STATE = stateFile
+  process.env.FAKE_ADB_SERVER = path.join(here, 'fixtures', 'fake-server.mjs')
+  process.env.FAKE_ADB_CONTROL = controlFile
+
+  const { ctx, routes, upgrades, disposeAll } = makeCtx()
+  apply(ctx)
+
+  assert.ok(routes.has('/orbit/scrcpy'), '应注册 /orbit/scrcpy')
+  assert.ok(routes.has('/orbit/scrcpy/stop'), '应注册 /orbit/scrcpy/stop')
+  assert.ok(upgrades.has('/orbit/stream'), '应注册 /orbit/stream 升级')
+
+  const port = await freePort()
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname
+    const handler = routes.get(pathname)
+    if (!handler) {
+      res.statusCode = 404
+      res.end('not found')
+      return
+    }
+    Promise.resolve(handler(req, res)).catch((error) => {
+      res.statusCode = 500
+      res.end(String(error && error.message))
+    })
+  })
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname
+    const handler = upgrades.get(pathname)
+    if (!handler) {
+      socket.destroy()
+      return
+    }
+    Promise.resolve(handler(req, socket, head)).catch(() => socket.destroy())
+  })
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve))
+
+  let ws = null
+  try {
+    const state = await request(port, 'GET', '/orbit/scrcpy')
+    assert.equal(state.status, 200)
+    assert.equal(state.json.ok, true)
+    assert.deepEqual(state.json.sessions, [])
+
+    const configs = []
+    const frames = []
+    ws = new WebSocket(`ws://127.0.0.1:${port}/orbit/stream?serial=fake-serial`)
+    ws.binaryType = 'arraybuffer'
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+    ws.addEventListener('message', (event) => {
+      if (typeof event.data === 'string') {
+        try {
+          configs.push(JSON.parse(event.data))
+        } catch {
+          /* ignore */
+        }
+        return
+      }
+      const bytes = new Uint8Array(event.data)
+      frames.push({ key: bytes[0] === 1, size: bytes.length - 1 })
+    })
+
+    await waitFor(() => configs.some((msg) => msg.type === 'config') && frames.length >= 2)
+    const config = configs.find((msg) => msg.type === 'config')
+    assert.equal(config.codec, 'h264')
+    assert.equal(config.width, 1280)
+    assert.equal(config.height, 720)
+    assert.equal(frames.every((frame) => frame.size > 0), true)
+
+    // 上行触摸 → 控制通道
+    ws.send(JSON.stringify({ type: 'touch', action: 'down', x: 0.5, y: 0.5 }))
+    ws.send(JSON.stringify({ type: 'touch', action: 'up', x: 0.5, y: 0.5 }))
+
+    const controlHex = () => (existsSync(controlFile) ? readFileSync(controlFile, 'utf8').replace(/\s+/g, '') : '')
+    await waitFor(() => controlHex().length >= 64 * 2)
+    const hex = controlHex()
+    const first = Buffer.from(hex.slice(0, 64), 'hex')
+    assert.equal(first.readUInt8(0), 2, 'INJECT_TOUCH_EVENT')
+    assert.equal(first.readUInt8(1), 0, 'down')
+    assert.equal(first.readInt32BE(10), 640, '0.5 × 1280')
+    assert.equal(first.readInt32BE(14), 360, '0.5 × 720')
+
+    const after = await request(port, 'GET', '/orbit/scrcpy')
+    assert.equal(after.json.sessions.length, 1)
+    assert.equal(after.json.sessions[0].running, true)
+    assert.equal(after.json.sessions[0].codec, 'h264')
+
+    const stop = await request(port, 'POST', '/orbit/scrcpy/stop', {})
+    assert.equal(stop.status, 200)
+    assert.equal(stop.json.ok, true)
+  } finally {
+    if (ws) {
+      try {
+        ws.close()
+      } catch {
+        /* ignore */
+      }
+    }
+    disposeAll()
+    await new Promise((resolve) => server.close(resolve))
+    for (const key of ['ORBIT_ADB', 'ORBIT_SCRCPY_LOGS', 'FAKE_ADB_STATE', 'FAKE_ADB_SERVER', 'FAKE_ADB_CONTROL']) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+})

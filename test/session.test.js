@@ -1,0 +1,115 @@
+// Orbit UXR —— ScrcpySession 会话链路集成测试（假 adb + 假 scrcpy server）
+//
+// 没有真机时，这条用例负责回答"握手/两路 socket/帧解析/控制注入到底通不通"：
+//   adb push → adb forward → adb shell → 视频 socket 握手 → 控制 socket → 触摸包字节。
+
+import assert from 'node:assert/strict'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { ScrcpySession } from '../src/scrcpy/session.js'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(here, '..')
+const fakeAdbScript = path.join(here, 'fixtures', 'fake-adb.mjs')
+const fakeServerScript = path.join(here, 'fixtures', 'fake-server.mjs')
+const serverJar = path.join(repoRoot, 'vendor', 'scrcpy-server')
+
+function waitFor(condition, timeoutMs = 5000, label = '') {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs
+    const tick = () => {
+      let ok = false
+      try {
+        ok = condition()
+      } catch {
+        ok = false
+      }
+      if (ok) {
+        resolve()
+        return
+      }
+      if (Date.now() > deadline) {
+        reject(new Error('waitFor 超时: ' + label))
+        return
+      }
+      setTimeout(tick, 20)
+    }
+    tick()
+  })
+}
+
+test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
+  assert.ok(existsSync(serverJar), 'vendor/scrcpy-server 应该随仓库提供')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-scrcpy-'))
+  const stateFile = path.join(dir, 'state.json')
+  const controlFile = path.join(dir, 'control.log')
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const env = {
+    FAKE_ADB_STATE: stateFile,
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: controlFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const logs = []
+  const session = new ScrcpySession({
+    serial: 'fake-serial',
+    adbBin: fakeAdb,
+    serverJar,
+    log: (line) => logs.push(line),
+  })
+  const frames = []
+  session.on('frame', (frame) => frames.push(frame))
+  const configPromise = new Promise((resolve) => session.once('config', resolve))
+
+  try {
+    await session.start()
+    const config = await configPromise
+    assert.equal(config.codec, 'h264')
+    assert.equal(config.width, 1280)
+    assert.equal(config.height, 720)
+    assert.equal(config.deviceName, 'fake-device')
+    assert.equal(session.state.running, true)
+
+    await waitFor(() => frames.length >= 2 && frames.some((frame) => frame.key), 5000, 'frames')
+    assert.equal(frames.length >= 2, true)
+    assert.equal(frames.some((frame) => frame.key), true, '应解析出 IDR 关键帧')
+
+    // 触摸注入：down → move → up
+    session.down({ x: 0.5, y: 0.5 })
+    session.move({ x: 0.6, y: 0.4 })
+    session.up({ x: 0.6, y: 0.4 })
+
+    // 控制包可能被合并在一次 data 事件里，所以按 32 字节（64 hex）切分
+    const controlHex = () => (existsSync(controlFile) ? readFileSync(controlFile, 'utf8').replace(/\s+/g, '') : '')
+    await waitFor(() => controlHex().length >= 64 * 3, 5000, 'control')
+
+    const hex = controlHex()
+    const packets = []
+    for (let i = 0; i + 64 <= hex.length; i += 64) packets.push(Buffer.from(hex.slice(i, i + 64), 'hex'))
+    assert.equal(packets.length >= 3, true)
+    assert.equal(packets[0].length, 32, 'INJECT_TOUCH_EVENT 固定 32 字节')
+    assert.equal(packets[0].readUInt8(0), 2, '消息类型 = INJECT_TOUCH_EVENT')
+    assert.equal(packets[0].readUInt8(1), 0, 'down')
+    assert.equal(packets[1].readUInt8(1), 2, 'move')
+    assert.equal(packets[2].readUInt8(1), 1, 'up')
+    // 0.5 * 1280 = 640，0.5 * 720 = 360
+    assert.equal(packets[0].readInt32BE(10), 640)
+    assert.equal(packets[0].readInt32BE(14), 360)
+    assert.equal(packets[0].readUInt16BE(18), 1280)
+    assert.equal(packets[0].readUInt16BE(20), 720)
+  } finally {
+    await session.stop().catch(() => {})
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+
+  assert.equal(session.state.running, false)
+})

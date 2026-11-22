@@ -8,7 +8,7 @@
 
 把「AR 测试」降到和 2D 测试同一个操作面：
 
-- 右侧边栏看设备画面（adb 截屏），点画面 = 设备点击，拖动画面 = 设备滑动；
+- 右侧边栏看设备实时画面（scrcpy H264 流 → WebCodecs 解码到 canvas），点画面 = 触摸注入，拖动 = 滑动；无 WebCodecs 时自动退回 adb 截屏轮询；
 - 目标 app 接入 UXR Test Bridge 后，可开关测试模式、控制观察者（相机父级）、读取 SDK 状态（射线命中对象 / pointer 状态）；
 - 相机控制叠加在 SLAM 之上（`ViewerRoot` 父级偏移），不覆盖、不抢 SLAM 的局部 pose；
 - 不依赖 AltTester，不需要改被测应用的数据结构。
@@ -17,8 +17,11 @@
 
 | 部分 | 位置 | 职责 |
 |---|---|---|
-| 服务端 | `lib/index.js` | `/orbit/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传 |
+| 服务端 | `lib/index.js` | `/orbit/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传、scrcpy 流与 WebSocket |
 | 设备层 | `src/device.js` | adb 封装（设备发现、截屏、坐标换算、输入注入） |
+| scrcpy | `src/scrcpy/` | 直接说 scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、access unit 组装、触摸注入 |
+| 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流，多个页签共享；无人观看 20s 后自动停 |
+| WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包 |
 | 测试桥 | `src/bridge.js` | 本机 loopback 通道，转发 `test_mode.* / viewer.* / input.* / sdk.state` |
 | 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤） |
 
@@ -26,12 +29,17 @@
 
 ```text
 GET  /orbit/state                 → { device, bridge }
-GET  /orbit/screenshot?serial=    → image/png
+GET  /orbit/screenshot?serial=    → image/png（兜底通道）
 POST /orbit/tap        {x,y,normalized?,serial?}
 POST /orbit/swipe      {from,to,durationMs}
 POST /orbit/key        {keycode}
 POST /orbit/connect    {serial}
 POST /orbit/bridge     {tool,args}
+GET  /orbit/scrcpy                → { sessions: [...] }
+POST /orbit/scrcpy/stop           → 停会话 {serial?}
+WS   /orbit/stream?serial=&maxSize=&bitRate=&maxFps=
+                                  → 下行：{type:'config'} 文本 + [1 字节 key 标记|Annex-B AU] 二进制
+                                  → 上行：{type:'touch', action:'down'|'move'|'up', x, y}（0..1 归一化）
 ```
 
 全部走宿主连接认证围栏（`ctx.connection.requestRejection`）。
@@ -44,6 +52,12 @@ POST /orbit/bridge     {tool,args}
 | `ORBIT_ADB` | adb 可执行文件 | `adb` |
 | `ORBIT_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`） | 未设置 = 桥未接入 |
 | `ORBIT_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
+| `ORBIT_MAX_SIZE` | scrcpy 视频长边像素上限 | `1280` |
+| `ORBIT_BIT_RATE` | 视频码率（bps） | `4000000` |
+| `ORBIT_MAX_FPS` | 帧率上限 | `30` |
+| `ORBIT_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server` |
+| `ORBIT_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
+| `ORBIT_DEBUG` | 打开 scrcpy/流日志 | 关 |
 
 ## 安装（桌面 profile）
 
@@ -54,6 +68,35 @@ pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
 
 然后把 `orbit-uxr` 追加到 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
 未安装时也可直接 `node -e` 起本地 HTTP 冒烟测试，见 `test/`。
+
+## 实时画面（scrcpy 协议直连）
+
+不调用桌面 scrcpy 客户端，直接按协议跟设备说话（`src/scrcpy/session.js`）：
+
+1. `adb push vendor/scrcpy-server` → `/data/local/tmp/scrcpy-server-<ver>_<scid>`
+2. `adb forward tcp:<port> localabstract:scrcpy_<scid>`
+3. `adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server <ver> tunnel_forward=true send_frame_meta=false ...`
+4. 第一路 socket = 视频：`1B dummy + 64B 设备名 + 4B codec + 8B 宽高`，之后是裸 H264（Annex-B）
+5. 第二路 socket = 控制：`1B dummy`，之后写 `INJECT_TOUCH_EVENT`（32 字节，大端）
+
+服务端把字节流切成 NAL 再组装成 access unit（一帧延迟，30fps 约 33ms），
+每个 AU 前加 1 字节 key 标记后经 WebSocket 推给客户端；客户端用 WebCodecs
+`VideoDecoder` 解码并画到 canvas，指针事件按 0..1 归一化回传，由服务端换算成帧坐标注入。
+
+**离线验证**：`node --test "test/*.test.js"` 里的 session 用例用假 adb + 假 scrcpy server
+把「握手 → 帧解析 → 控制包字节」整条链路跑通，不需要真机。
+
+**真机手测清单**（设备回来后按顺序做）：
+
+```sh
+adb devices                       # 设备在线
+scrcpy --version                  # 3.3.x，与 vendor/scrcpy-server 对齐
+node --test "test/*.test.js"
+# 打开侧栏页签，看画面是否 30fps 级、点击是否有回馈
+adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
+```
+
+最后一条决定点击是否真的进了 UXR 的输入系统（见「UXR 输入链路」）。
 
 ## UXR 测试桥（待接入）
 
