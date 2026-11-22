@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+npm-debug.log*
+reports/
+*.log
+.orbit-uxr/
+# agent-workflow（本机派发产物，不入库）
+/.dispatch/log.md
+/.dispatch/reports/
+/.dispatch/headless/
+/.agent-teams/
