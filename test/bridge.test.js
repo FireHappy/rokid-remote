@@ -90,14 +90,15 @@ test('validateToolArgs：白名单 / 必填 / 类型 / 未知键', () => {
   assert.equal(coerced.ok, true)
   assert.deepEqual(coerced.args, { x: 0, y: 1.6, z: -2, yaw: 30 })
 
-  const extra = validateToolArgs('input.move_delta', { dx: 10, dy: -5, jump: true })
+  const extra = validateToolArgs('input.hover', { dx: 10, dy: -5, jump: true })
   assert.deepEqual(extra.args, { dx: 10, dy: -5 })
 
   const notObject = validateToolArgs('sdk.state', [1, 2])
   assert.equal(notObject.code, 'bridge-bad-args')
 
-  const emptyButton = validateToolArgs('input.press', { button: '' })
-  assert.equal(emptyButton.code, 'bridge-bad-args')
+  const missingDy = validateToolArgs('input.hover', { dx: 4 })
+  assert.equal(missingDy.code, 'bridge-bad-args')
+  assert.equal(validateToolArgs('input.click_down', {}).ok, true)
 })
 
 test('parseForwardList：tcp / localabstract 混排', () => {
@@ -166,7 +167,7 @@ test('callBridge：成功 / 未知工具 / 参数错 / 桥内错误', async () =
     assert.equal(unknown.code, 'bridge-bad-tool')
     assert.equal(bridge.calls.length, 2)
 
-    const badArgs = await callBridge('input.press', { button: '' }, { target })
+    const badArgs = await callBridge('input.hover', { dx: 4 }, { target })
     assert.equal(badArgs.code, 'bridge-bad-args')
     assert.equal(bridge.calls.length, 2)
 
@@ -218,7 +219,7 @@ test('bridgeHealth：可达时带回工具表与设备信息', async () => {
     assert.equal(health.reachable, true)
     assert.equal(health.app, 'orbit-test-bridge')
     assert.equal(health.version, '1.2.3')
-    assert.equal(health.tools.length, 13)
+    assert.equal(health.tools.length, 19)
     assert.ok(health.tools.includes('camera.attach'))
     assert.ok(health.tools.includes('sdk.health'))
   } finally {

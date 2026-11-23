@@ -150,15 +150,17 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 
 | 操作 | 行为 |
 |------|------|
-| 点击画面 | 接管相机（交互接管后续接上）；点画面以外任意位置即释放并还原 |
+| 点击画面 | 接管相机 + 把 SDK 交互切到自带的 Mouse 模块（记住原模块）；点画面以外任意位置即释放并切回原模块 |
+| 移动鼠标 | 编辑器式指向：按画面坐标把 Mouse 射线直接指到鼠标位置（`input.pointer`） |
+| 左键 | 设备端鼠标左键：选中 / 触发（`input.click_down` / `input.click_up`） |
 | 按住右键拖动 | 旋转相机（水平 yaw / 垂直 pitch，pitch 限 ±80°） |
 | `W` `A` `S` `D` | 相对当前朝向前后左右移动（1.5 m/s） |
 | `Q` `E` | 升降 |
 | `Shift` | 移动加速到 4.5 m/s |
-| 鼠标滚轮 | 前后推拉（z 轴，±6 m） |
+| 鼠标滚轮 | 转发给设备：抓取时调射线距离、UGUI 区域滚动（`input.scroll`） |
 | 双击 `Space` | 控制器位姿归零（原点 + 无旋转），视角回默认 |
 
-点击画面会自动 `POST /orbit/bridge/connect` + `camera.attach`，位姿从原点起步；焦点离开画面即 `camera.detach`。
+点击画面会自动 `POST /orbit/bridge/connect` + `camera.attach` + `input.activate`，位姿从原点起步；焦点离开画面即 `camera.detach` + `input.deactivate`（切回接管前的交互模块）。
 现阶段手测走 HTTP 路由或本机假服务：
 
 ```sh

@@ -34,7 +34,7 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 失败：
 
 ```json
-{ "ok": false, "tool": "input.press", "code": "input-unsupported", "message": "交互走 3DoF 射线，不走注入；该工具保留占位" }
+{ "ok": false, "tool": "input.hover", "code": "bridge-bad-args", "message": "缺少参数：dy" }
 ```
 
 `state` / `data` 也都是 JSON 字符串，插件侧会解析成对象再返回给前端。
@@ -51,7 +51,13 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 | `viewer.set_pose` | 同上 | `camera.set_pose` 的别名 |
 | `viewer.reset` | — | TSF 位姿归零（原点 + identity） |
 | `test_mode.enable` / `disable` / `reset` | — | 置/清 `TestModeEnabled` 标志，`reset` 同时归零位姿 |
-| `input.move_delta` / `input.press` / `input.release` | — | 预留；当前返回 `input-unsupported`（交互走 3DoF 射线） |
+| `input.activate` | — | 把交互切到 SDK 自带 Mouse 模块（记住原模块，释放时可还原） |
+| `input.deactivate` | — | 切回接管前的交互模块 |
+| `input.pointer` | `x`,`y`（0..1，左上原点） | 编辑器式指向：Mouse 射线直接指到画面坐标对应位置 |
+| `input.hover` | `dx`,`dy`（像素） | 注入鼠标移动增量，驱动 Mouse 射线转动 |
+| `input.click_down` / `input.click_up` | — | 鼠标左键按下/抬起（射线选中与触发） |
+| `input.scroll` | `dy` | 注入滚轮增量 |
+| `input.press` / `input.release` | — | 兼容别名，等价 click_down / click_up |
 
 参数在插件侧先校验（白名单 + 必填 + 类型 + 丢弃未知键），不合法直接返回，不会发起连接。
 
