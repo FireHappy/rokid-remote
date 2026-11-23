@@ -1,0 +1,297 @@
+[
+  {
+    "id": "cd124bff-3b13-4cd7-bd48-74a6d7c5da06",
+    "name": "安装 Naboo APK",
+    "type": "ADB",
+    "command": "adb install {apk_path}",
+    "params": {
+      "apk_path": "/Users/chenlin/projects/UnityProjects/naboo/Apk/naboo_1.5.99.apk"
+    },
+    "description": "安装 APK 到设备",
+    "group": "ADB"
+  },
+  {
+    "id": "64504f07-5072-4e99-ac45-931441bfed8a",
+    "name": "网络测试",
+    "type": "CMD",
+    "command": "ping {host} -c {count}",
+    "params": {
+      "host": "8.8.8.8",
+      "count": "4"
+    },
+    "description": "测试网络连通性",
+    "group": "网络工具"
+  },
+  {
+    "id": "da1d92e6-2f0d-48fd-bc48-1ea5ddf48db8",
+    "name": "Logcat",
+    "type": "ADB",
+    "command": "adb logcat >$(date +\"%Y-%m-%d_%H-%M-%S\").log",
+    "params": {},
+    "description": "打印设备日志",
+    "group": "ADB"
+  },
+  {
+    "id": "9e72d318-7869-4c29-aa85-99c3f87d1169",
+    "name": "激活AutoTest",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.naboo.autotest.enable --es \"enable\" \"true\" ",
+    "params": {},
+    "description": "激活 AutoTest 命令",
+    "group": "Naboo 属性"
+  },
+  {
+    "id": "c15f043e-d119-4062-93a2-0b8462ef1bcb",
+    "name": "关闭AutoTest",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.naboo.autotest.enable --es \"enable\" \"false\" ",
+    "params": {},
+    "description": "关闭 AutoTest 的命令",
+    "group": "Naboo 工具"
+  },
+  {
+    "id": "5506fbf5-690d-44e3-8419-810a9ff6314b",
+    "name": "Home 键点击",
+    "type": "ADB",
+    "command": "adb shell input -d 0 keyevent 3",
+    "params": {},
+    "description": "模拟Home键点击",
+    "group": "ADB"
+  },
+  {
+    "id": "1cfa53e2-122b-4344-bdae-94978cdaa9c0",
+    "name": "音效设置参数",
+    "type": "ADB",
+    "command": "adb shell getprop persist.rokid.bootanimation.audio",
+    "params": {},
+    "description": "判断Naboo音效是否开启 0:关闭 1:开始",
+    "group": "Naboo 工具"
+  },
+  {
+    "id": "ccf8402f-3352-4286-84b9-78d2cb2590ec",
+    "name": "Home 键长按",
+    "type": "ADB",
+    "command": "adb shell input -d 0 keyevent --longpress KEYCODE_HOME",
+    "params": {},
+    "description": "模拟Home键长按,重置Naboo",
+    "group": "ADB"
+  },
+  {
+    "id": "ef410766-62d6-414d-8060-9c849ba8c2a0",
+    "name": "截图",
+    "type": "ADB",
+    "command": "adb shell input keycombination 82 24",
+    "params": {},
+    "description": "菜单音量+截图",
+    "group": "ADB"
+  },
+  {
+    "id": "4e91e25f-b0e6-4acd-bfe6-6c3816d380ee",
+    "name": "菜单键点击",
+    "type": "ADB",
+    "command": "adb shell input -d 0 keyevent KEYCODE_MENU ",
+    "params": {},
+    "description": "模拟菜单键点击",
+    "group": "ADB"
+  },
+  {
+    "id": "4920008e-1f36-4546-aeb8-bf0aa4fc7fc5",
+    "name": "获取系统音量",
+    "type": "ADB",
+    "command": "adb shell settings get system volume_music_hdmi",
+    "params": {},
+    "description": "获取Naboo系统音量",
+    "group": "ADB"
+  },
+  {
+    "id": "be59187b-d64a-4c9f-8311-0ec5e450a637",
+    "name": "切换测试环境1",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.os.master.assist.server.cmd --es \"cmd_type\" \"change_env\" --es \"env\" \"test\"",
+    "params": {},
+    "description": "切换测试环境的命令1,需要和切换测试环境2配合使用",
+    "group": "Naboo ADB 工具"
+  },
+  {
+    "id": "72ff8246-174d-4152-8cf1-8c562b740b46",
+    "name": "切换测试环境2",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.naboo.autotest.change.env --es \"env\" \"test\"",
+    "params": {},
+    "description": "切换测试环境的命令2,需要和切换测试环境1配合使用",
+    "group": "Naboo ADB 工具"
+  },
+  {
+    "id": "c765af06-9096-44fb-acf3-e4a2591891b5",
+    "name": "点击电源",
+    "type": "ADB",
+    "command": "adb shell input -d 0 keyevent 26",
+    "params": {},
+    "description": "点击电源键",
+    "group": "Naboo ADB 工具"
+  },
+  {
+    "id": "71406f26-e2b9-4195-be9d-b655d8fc5f32",
+    "name": "模拟摘下眼镜",
+    "type": "ADB",
+    "command": "adb shell xrmon --set-psensor-value=1",
+    "params": {},
+    "description": "触发PSensor事件，模拟摘下眼镜",
+    "group": "新命令组"
+  },
+  {
+    "id": "91ebb810-2331-437e-a364-358c778c141d",
+    "name": "模拟带上眼镜",
+    "type": "ADB",
+    "command": "adb shell xrmon --set-psensor-value=0",
+    "params": {},
+    "description": "触发Psensor事件，模拟戴上眼镜",
+    "group": "新命令组"
+  },
+  {
+    "id": "7330863e-240d-4ef1-842d-9e90d18ffd48",
+    "name": "关掉真实PSensor",
+    "type": "ADB",
+    "command": "adb shell xrmon --enable-real-psensor=0",
+    "params": {},
+    "description": "",
+    "group": "新命令组"
+  },
+  {
+    "id": "65ea1e9e-48a6-43a9-a52a-56f2afd73640",
+    "name": "打开真实PSensor",
+    "type": "ADB",
+    "command": "adb shell xrmon --enable-real-psensor=1",
+    "params": {},
+    "description": "",
+    "group": "新命令组"
+  },
+  {
+    "id": "e068fcdb-f1fc-43e0-a113-ae7537da58e5",
+    "name": "Open Scrcpy",
+    "type": "CMD",
+    "command": "scrcpy --display-id {id}",
+    "params": {
+      "id": 4
+    },
+    "description": "打开默认Scrcpy",
+    "group": "ADB"
+  },
+  {
+    "id": "b7607881-e88e-4fce-9f7e-6beb319e636c",
+    "name": "Map 克隆",
+    "type": "CMD",
+    "command": "python main.py",
+    "params": {},
+    "description": "多开神器",
+    "group": "Map"
+  },
+  {
+    "id": "8bcaffed-d583-4bf1-b77a-35ad03341505",
+    "name": "Map Scrcpy",
+    "type": "CMD",
+    "command": "python main.py -m scrcpy",
+    "params": {},
+    "description": "Map 中的Scrcpy 模块",
+    "group": "Map 模块"
+  },
+  {
+    "id": "29d1fbd9-999c-4732-b45c-2f8835819966",
+    "name": "Map TestCase",
+    "type": "CMD",
+    "command": "python main.py -m test_case",
+    "params": {},
+    "description": "Map 的用例模块",
+    "group": "Map 模块"
+  },
+  {
+    "id": "d87e1e05-642c-457b-8437-6c590e530084",
+    "name": "Map Commnad",
+    "type": "CMD",
+    "command": "python main.py -m command",
+    "params": {},
+    "description": "Map 的命令模块",
+    "group": "Map 模块"
+  },
+  {
+    "id": "6150dead-58a5-430a-86be-9f3c6c4f2bdf",
+    "name": "Map Logging",
+    "type": "CMD",
+    "command": "Python main.py -m logging",
+    "params": {},
+    "description": "Map 中的Logging模块",
+    "group": "Map 模块"
+  },
+  {
+    "id": "8edd29cb-a4bf-4830-a675-7c1ba68af3ec",
+    "name": "Map Performance",
+    "type": "CMD",
+    "command": "Python main.py -m performance",
+    "params": {},
+    "description": "Map 中的Performance模块",
+    "group": "Map 模块"
+  },
+  {
+    "id": "76273c93-ee46-4484-9087-08bf3d9ff518",
+    "name": "切换正式环境1",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.os.master.assist.server.cmd --es \"cmd_type\" \"change_env\" --es \"env\" \"product\"",
+    "params": {},
+    "description": "切换正式环境1",
+    "group": "ADB"
+  },
+  {
+    "id": "aa0975ea-5b34-4853-918c-99647d40ea9f",
+    "name": "切换正式环境2",
+    "type": "ADB",
+    "command": "adb shell am broadcast -a com.rokid.naboo.autotest.change.env --es \"env\" \"product\"",
+    "params": {},
+    "description": "切换正式环境2",
+    "group": "ADB"
+  },
+  {
+    "id": "2e30b478-4f6e-4a8f-bb90-940b81fc97bb",
+    "name": "Git Smart Pull",
+    "type": "CMD",
+    "command": "(git diff-index --quiet HEAD || git stash push -m \"auto\") && git fetch && git pull --rebase && git stash pop || true",
+    "params": {},
+    "description": "Git 智能拉取组合",
+    "group": "Git 命令"
+  },
+  {
+    "id": "96341bab-f5c9-40fb-b7b1-b6800c4f208d",
+    "name": "Git Push",
+    "type": "CMD",
+    "command": "git push ",
+    "params": {},
+    "description": "Git 推送",
+    "group": "Git 命令"
+  },
+  {
+    "id": "c46828bb-ef08-4dba-b3b7-6284a5711419",
+    "name": "Enable Event Global Debug",
+    "type": "ADB",
+    "command": "adb shell setprop rokid.globaldebug.show 1",
+    "params": {},
+    "description": "激活Event Global Debug",
+    "group": "Naboo ADB 命令"
+  },
+  {
+    "id": "00aab4d0-5cb4-4cf2-9244-b05682e80bb6",
+    "name": "Disable Event Global Debug",
+    "type": "ADB",
+    "command": "adb shell setprop rokid.globaldebug.show 0",
+    "params": {},
+    "description": "禁用Event Global Debug",
+    "group": "Naboo ADB 命令"
+  },
+  {
+    "id": "cd4edfa0-a1eb-467e-87f4-7cd0aa1aedbd",
+    "name": "清理Naboo缓存",
+    "type": "ADB",
+    "command": "adb shell pm clear com.rokid.Naboo",
+    "params": {},
+    "description": "清理Naboo缓存",
+    "group": "Naboo 工具"
+  }
+]

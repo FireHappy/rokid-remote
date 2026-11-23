@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "命令中心",
+    "description": "通用命令注册表：把 ADB / 本机命令集中管理，侧栏一键运行，agent 通过 orbit_command 工具运行同一份命令。",
+    "detail": "docs/DETAIL.md"
+  }
+}

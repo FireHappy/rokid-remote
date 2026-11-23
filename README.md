@@ -142,3 +142,13 @@ sdk.state()  → { module, viewer, slam, ray, hover, selected, pointer }
   截屏/录屏已实现；测试桥为透传占位）
 - 待验证：`adb shell input` 注入能否驱动 UXR 的 VirtualController 链路（设备在线后第一步）；
   真机上 `display_id` 与 `dumpsys display` 的解析结果需按机型核对
+
+## 命令中心（独立插件）
+
+仓库内还有 `plugins/command-center/`（包名 `orbit-command-center`）：通用命令注册表，
+右侧边栏「命令中心」页签可视化搜索/填参/运行/停止/看输出，agent 通过 `orbit_command`
+工具运行同一份命令。数据落盘 `~/.orbit-command/commands.json`，首次用 ADB/CMD 32 条种子播种；
+ADB 命令自动加 `-s <serial>`，只运行注册表里的命令，不做任意 shell 透传。
+
+安装：`cd ~/.dsh/profiles/desktop && pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr/plugins/command-center`，
+再把 `orbit-command-center` 加入 `dsh.profile.bundles` 并重启 DSH。它独立安装，不依赖主插件。

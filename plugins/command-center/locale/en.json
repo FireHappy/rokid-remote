@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Command Center",
+    "description": "A shared registry for common ADB and local commands: run them from the sidebar and let agents run the same commands through the orbit_command tool.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}
