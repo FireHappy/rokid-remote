@@ -13,6 +13,7 @@
 //   calls: [{ tool, args, protocol }]         → 记录每次调用
 
 import http from 'node:http'
+import { pathToFileURL } from 'node:url'
 
 const DEFAULT_TOOLS = [
   'test_mode.enable',
@@ -113,7 +114,7 @@ export function startMockBridge(options = {}) {
   })
 
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(Number(options.port) || 0, '127.0.0.1', () => {
       resolve({
         port: server.address().port,
         calls,
@@ -121,4 +122,13 @@ export function startMockBridge(options = {}) {
       })
     })
   })
+}
+
+// 直接运行 = 本机假桥，供侧栏面板手测（不依赖真机/Unity）：
+//   node test/fixtures/mock-bridge.mjs 47654
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.argv[2]) || 47654
+  const bridge = await startMockBridge({ port })
+  console.log(`mock UXR Test Bridge: http://127.0.0.1:${bridge.port}`)
+  console.log('面板填端口后点「桥接」→ 状态应变「就绪 · v1.2.3」')
 }

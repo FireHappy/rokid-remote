@@ -153,7 +153,8 @@ POST /orbit/tool   ← { tool, args, protocol } → { ok, tool, state?, data?, e
 ```
 
 插件侧只负责转发与状态，不内嵌 Unity 逻辑。离线回归用 `test/fixtures/mock-bridge.mjs`
-（`node --test test/bridge.test.js`），不依赖真机。
+（`node --test test/bridge.test.js`），不依赖真机；面板手测可直接
+`node test/fixtures/mock-bridge.mjs 47654` 起本机假桥，再在侧栏填端口点「桥接」。
 
 ## 设计约束
 

@@ -100,8 +100,17 @@ DSH 侧栏面板 ──POST /orbit/bridge──▶ lib/index.js ──fetch─�
 
 ## 手动验证
 
+面板手测不需要真机桥：先起本机假桥（协议同款，返回固定状态）：
+
 ```sh
-# 本机有桥在跑（或起 mock：node test/fixtures/mock-bridge.mjs 不单独跑，用测试内的 startMockBridge）
+node test/fixtures/mock-bridge.mjs 47654    # 打印 mock UXR Test Bridge: http://127.0.0.1:47654
+```
+
+侧栏「UXR 测试桥」填 47654 → 「桥接」→ 状态变「就绪 · v1.2.3」，再点测试模式 / 应用位姿 / SDK 状态。
+
+手动 curl：
+
+```sh
 curl -s http://127.0.0.1:47654/orbit/health | jq .
 adb forward tcp:47654 tcp:47654
 curl -s -X POST http://127.0.0.1:47654/orbit/tool \
