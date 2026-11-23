@@ -146,7 +146,18 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 - `POST /orbit/bridge {tool,args}`：白名单与参数校验后转发 WebSocket，错误码映射到 HTTP（400/502/503/504）；
 - `/orbit/state` 返回带 2.5s 缓存的 `bridge` 状态（configured / forwarded / reachable / health）。
 
-面板目前**没有**测试桥 UI（2026-11-23 按产品意见整体移除），相机控制 UI 等设计确认后再补；
+面板没有测试桥 UI（2026-11-23 按产品意见整体移除）。相机控制直接叠在投屏画面上，按编辑器运行窗口的习惯操作：
+
+| 操作 | 行为 |
+|------|------|
+| 按住右键拖动 | 旋转相机（水平 yaw / 垂直 pitch，pitch 限 ±80°） |
+| `W` `A` `S` `D` | 相对当前朝向前后左右移动（1.5 m/s） |
+| `Q` `E` | 升降 |
+| `Shift` | 移动加速到 4.5 m/s |
+| 鼠标滚轮 | 前后推拉（z 轴，±6 m） |
+| 双击画面 | 退出接管（`camera.detach`，相机还原父级） |
+
+首次按下右键会自动 `POST /orbit/bridge/connect` + `camera.attach`，位姿从原点起步。
 现阶段手测走 HTTP 路由或本机假服务：
 
 ```sh
