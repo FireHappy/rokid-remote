@@ -150,6 +150,7 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 
 | 操作 | 行为 |
 |------|------|
+| 点击画面 | 接管相机（交互接管后续接上）；点画面以外任意位置即释放并还原 |
 | 按住右键拖动 | 旋转相机（水平 yaw / 垂直 pitch，pitch 限 ±80°） |
 | `W` `A` `S` `D` | 相对当前朝向前后左右移动（1.5 m/s） |
 | `Q` `E` | 升降 |
@@ -157,7 +158,7 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 | 鼠标滚轮 | 前后推拉（z 轴，±6 m） |
 | 双击 `Space` | 控制器位姿归零（原点 + 无旋转），视角回默认 |
 
-首次按下右键会自动 `POST /orbit/bridge/connect` + `camera.attach`，位姿从原点起步。
+点击画面会自动 `POST /orbit/bridge/connect` + `camera.attach`，位姿从原点起步；焦点离开画面即 `camera.detach`。
 现阶段手测走 HTTP 路由或本机假服务：
 
 ```sh
