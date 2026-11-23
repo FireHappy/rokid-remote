@@ -6,10 +6,11 @@
 //   input.move_delta / press / release
 //   sdk.state
 //
-// 协议（目标 app 侧实现，见 docs/bridge-protocol.md）：
-//   GET  /orbit/health → { ok, app, version, protocol, tools[], device{serial,displayId} }
-//   POST /orbit/tool   ← { tool, args, protocol }
-//                      → { ok, tool, state?, data?, error? }
+// 协议（SDK 侧 OrbitControl 服务实现，见 docs/bridge-protocol.md）：
+//   WebSocket ws://127.0.0.1:<port>（adb forward 到设备上同一端口）
+//   请求：{"tool":"camera.set_pose","args":"{\"x\":0,\"y\":0,\"z\":-2}"}  ← args 是 JSON 字符串
+//   响应：{"ok":true,"tool":"camera.set_pose","state":"{...}"}
+//        {"ok":false,"tool":"input.press","code":"input-unsupported","message":"..."}
 //
 // 端口来源：ORBIT_BRIDGE_PORT（env）> ~/.orbit-uxr/config.json 的 bridgePort；都没有 = 未接入。
 // 转发：connect 时执行 `adb forward tcp:<port> tcp:<remotePort>`，disconnect 时 `--remove`。
@@ -17,6 +18,7 @@
 // 由服务端路由原样透传，前端据此显示状态，不阻塞面板其它功能。
 
 import { adbRaw, readConfig } from './device.js'
+import { openWsClient } from './ws.js'
 
 export const DEFAULT_BRIDGE_PORT = 47654
 export const BRIDGE_PROTOCOL = 1
@@ -38,18 +40,36 @@ export const BRIDGE_TOOLS = {
   'input.move_delta': { desc: '按屏幕像素/设备单位平移指针', args: { dx: 'number', dy: 'number' }, required: ['dx', 'dy'] },
   'input.press': { desc: '按下指针按钮（如 trigger / grip / primary）', args: { button: 'string' }, required: ['button'] },
   'input.release': { desc: '抬起指针按钮', args: { button: 'string' }, required: ['button'] },
-  'sdk.state': { desc: '读取 SDK 状态（module/viewer/slam/ray/hover/selected/pointer）', args: {}, required: [] },
+  'sdk.state': { desc: '读取 SDK 与相机控制器状态', args: {}, required: [] },
+  'sdk.health': { desc: '探活：返回 app/version/protocol/tools', args: {}, required: [] },
+  'camera.attach': { desc: '激活相机控制器：相机挂到控制器 TSF 下（TSF 初始位姿为原点）', args: {}, required: [] },
+  'camera.detach': { desc: '解除相机接管，相机还原到原父级与局部 pose', args: {}, required: [] },
+  'camera.set_pose': {
+    desc: '设置相机控制器 TSF 位姿（米 / 度）；未接管时先自动接管',
+    args: { x: 'number', y: 'number', z: 'number', yaw: 'number', pitch: 'number', roll: 'number' },
+    required: ['x', 'y', 'z'],
+  },
 }
 
 export function toolNames() {
   return Object.keys(BRIDGE_TOOLS)
 }
 
-/** 桥基地址（host:port） */
-export function bridgeBaseUrl(port) {
+/** 桥地址（ws://host:port，端口经 adb forward 映射到设备） */
+export function bridgeBaseUrl(port, host) {
   const p = Number(port) || DEFAULT_BRIDGE_PORT
-  const host = process.env.ORBIT_BRIDGE_HOST || '127.0.0.1'
-  return `http://${host}:${p}`
+  const h = host || process.env.ORBIT_BRIDGE_HOST || '127.0.0.1'
+  return `ws://${h}:${p}`
+}
+
+/** 把响应里的 JSON 字符串字段解析成对象（失败时原样返回）。 */
+function parseJsonField(value) {
+  if (typeof value !== 'string' || !value) return value === '' ? null : value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
 }
 
 /**
@@ -122,37 +142,38 @@ export function validateToolArgs(tool, args) {
   return { ok: true, args: clean }
 }
 
-/** 探活：GET /orbit/health；不可达时返回 {reachable:false, error}，不抛异常 */
+/** 探活：WebSocket 发 sdk.health；不可达时返回 {reachable:false, error}，不抛异常 */
 export async function bridgeHealth(port, timeoutMs = 1200) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let conn = null
   try {
-    const res = await fetch(`${bridgeBaseUrl(port)}/orbit/health`, { signal: controller.signal })
-    const text = await res.text()
+    conn = await openWsClient(port, { timeoutMs })
+    conn.send(JSON.stringify({ tool: 'sdk.health', args: '{}' }))
+    const text = await conn.next(timeoutMs)
     let payload = null
     try {
       payload = text ? JSON.parse(text) : null
     } catch {
-      return { reachable: false, error: 'health 返回不是 JSON', status: res.status }
+      return { reachable: false, error: 'health 返回不是 JSON' }
     }
-    if (!res.ok || !payload || payload.ok !== true) {
-      return { reachable: false, error: (payload && payload.message) || `health 状态 ${res.status}`, status: res.status }
+    if (!payload || payload.ok !== true) {
+      return { reachable: false, error: (payload && payload.message) || 'health 返回失败' }
     }
-    return { reachable: true, ...payload }
+    const data = parseJsonField(payload.data)
+    return { reachable: true, ...(data && typeof data === 'object' ? data : {}) }
   } catch (error) {
-    const aborted = error instanceof Error && error.name === 'AbortError'
+    const timeout = error instanceof Error && (error.code === 'bridge-timeout' || error.name === 'AbortError')
     return {
       reachable: false,
-      code: aborted ? 'bridge-timeout' : 'bridge-unreachable',
-      error: aborted ? '测试桥探活超时' : error instanceof Error ? error.message : String(error),
+      code: timeout ? 'bridge-timeout' : 'bridge-unreachable',
+      error: timeout ? '测试桥探活超时' : error instanceof Error ? error.message : String(error),
     }
   } finally {
-    clearTimeout(timer)
+    if (conn) conn.close()
   }
 }
 
 /**
- * 调用测试桥工具（参数校验 → 未配置拦截 → HTTP 转发 → 归一化返回）。
+ * 调用测试桥工具（参数校验 → 未配置拦截 → WebSocket 请求 → 归一化返回）。
  * @param {string} tool
  * @param {object} args
  * @param {{timeoutMs?:number, target?:object}} opts
@@ -167,21 +188,16 @@ export async function callBridge(tool, args = {}, opts = {}) {
       ok: false,
       tool,
       code: 'bridge-not-configured',
-      message: 'UXR Test Bridge 未接入：先在面板填桥端口并点「桥接」（adb forward），或设置 ORBIT_BRIDGE_PORT',
+      message: 'UXR 控制服务未接入：先在面板填端口并点「桥接」（adb forward），或设置 ORBIT_BRIDGE_PORT',
     }
   }
 
   const timeoutMs = Number(opts.timeoutMs) || 5000
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let conn = null
   try {
-    const res = await fetch(`${bridgeBaseUrl(target.port)}/orbit/tool`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tool, args: checked.args, protocol: BRIDGE_PROTOCOL }),
-      signal: controller.signal,
-    })
-    const text = await res.text()
+    conn = await openWsClient(target.port, { host: target.host, timeoutMs })
+    conn.send(JSON.stringify({ tool, args: JSON.stringify(checked.args) }))
+    const text = await conn.next(timeoutMs)
     let payload = null
     try {
       payload = text ? JSON.parse(text) : null
@@ -189,36 +205,32 @@ export async function callBridge(tool, args = {}, opts = {}) {
       payload = null
     }
     if (!payload || typeof payload !== 'object') {
-      return { ok: false, tool, code: 'bridge-bad-response', message: `桥返回无法解析（HTTP ${res.status}）` }
+      return { ok: false, tool, code: 'bridge-bad-response', message: `桥返回无法解析：${String(text || '').slice(0, 120)}` }
     }
-    if (!res.ok || payload.ok === false) {
+    if (payload.ok === false) {
       return {
         ok: false,
         tool,
-        code: (payload.error && payload.error.code) || 'bridge-error',
-        message:
-          (payload.error && payload.error.message) ||
-          payload.message ||
-          `桥返回 HTTP ${res.status}`,
-        status: res.status,
-        data: payload.data,
+        code: payload.code || 'bridge-error',
+        message: payload.message || '桥返回失败',
+        data: parseJsonField(payload.data),
       }
     }
-    return { ...payload, ok: true, tool: payload.tool || tool }
+    return { ...payload, ok: true, tool: payload.tool || tool, state: parseJsonField(payload.state), data: parseJsonField(payload.data) }
   } catch (error) {
-    const aborted = error instanceof Error && error.name === 'AbortError'
+    const timeout = error instanceof Error && (error.code === 'bridge-timeout' || error.name === 'AbortError')
     return {
       ok: false,
       tool,
-      code: aborted ? 'bridge-timeout' : 'bridge-unreachable',
-      message: aborted
-        ? `测试桥调用超时（${timeoutMs}ms）`
+      code: timeout ? 'bridge-timeout' : 'bridge-unreachable',
+      message: timeout
+        ? `桥调用超时（${timeoutMs}ms）`
         : error instanceof Error
           ? error.message
           : String(error),
     }
   } finally {
-    clearTimeout(timer)
+    if (conn) conn.close()
   }
 }
 

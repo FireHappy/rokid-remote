@@ -1,124 +1,122 @@
-# UXR 测试桥协议（v1）
+# UXR 控制协议（v2，WebSocket）
 
-插件与「目标 app 内的 Test Bridge」之间的最小 HTTP 协议。桥跑在目标 app 里（Unity 侧），
-监听设备上的一个 TCP 端口；插件通过 `adb forward` 把它映射到本机 loopback，再用
-`POST /orbit/bridge` 调用。插件不内嵌任何 Unity/SDK 逻辑，只做协议与状态。
+插件与设备内 **OrbitControl 服务**（SDK 侧，`rokid_uxr_sdk/Runtime/Scripts/Module/OrbitControl/`）
+之间的最小协议。服务跑在目标 app 里，只监听设备 `127.0.0.1:<port>`；插件通过 `adb forward`
+把它映射到本机 loopback，再用 WebSocket 长连接收发 JSON 文本帧。
 
 ```text
-DSH 侧栏面板 ──POST /orbit/bridge──▶ lib/index.js ──fetch──▶ 127.0.0.1:<port>
-                                                              │ adb forward tcp:<port> tcp:<remote>
-                                                              ▼
-                                                    目标 app 内 Test Bridge ──▶ UXR SDK
+DSH 侧栏面板 ──HTTP /orbit/bridge──▶ lib/index.js ──WebSocket──▶ 127.0.0.1:<port>
+                                                                  │ adb forward tcp:<port> tcp:<remote>
+                                                                  ▼
+                                                      app 内 OrbitControl 服务 ──▶ UXR SDK / 相机控制器
 ```
 
-## 端点
+为什么从 v1 的 HTTP 换成 WebSocket：相机控制是 60–90Hz 的位姿小包，需要长连接与低延迟；
+HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的语义。
 
-### `GET /orbit/health`
-
-探活用。返回：
-
-```json
-{
-  "ok": true,
-  "app": "orbit-test-bridge",
-  "version": "1.0.0",
-  "protocol": 1,
-  "tools": ["test_mode.enable", "sdk.state"],
-  "device": { "serial": "192.168.3.102:5555", "displayId": 2 }
-}
-```
-
-`tools` 用于前端显示桥能力；`protocol` 与插件 `BRIDGE_PROTOCOL = 1` 对齐，不匹配时插件仍放行
-但面板会显示实际版本。
-
-### `POST /orbit/tool`
+## 帧格式
 
 请求：
 
 ```json
-{ "tool": "viewer.set_pose", "args": { "x": 0, "y": 1.6, "z": -2, "yaw": 15, "pitch": -10 }, "protocol": 1 }
+{ "tool": "camera.set_pose", "args": "{\"x\":0,\"y\":0,\"z\":-2,\"yaw\":15}" }
 ```
+
+- `args` 是 **JSON 字符串**（SDK 侧用 `JsonUtility`，不支持字典）；
+- 缺省 `args` 视为 `{}`。
 
 成功：
 
 ```json
-{ "ok": true, "tool": "viewer.set_pose", "state": { "viewer": { "x": 0, "y": 1.6, "z": -2 } } }
+{ "ok": true, "tool": "camera.set_pose", "state": "{\"module\":\"orbit-control\",\"attached\":true,\"x\":0,\"y\":0,\"z\":-2,\"yaw\":15,\"pitch\":0,\"roll\":0}" }
 ```
 
-失败（HTTP 4xx/5xx 或 `ok:false` 均可）：
+失败：
 
 ```json
-{ "ok": false, "tool": "viewer.set_pose", "error": { "code": "bridge-error", "message": "sdk not ready" } }
+{ "ok": false, "tool": "input.press", "code": "input-unsupported", "message": "交互走 3DoF 射线，不走注入；该工具保留占位" }
 ```
 
-`state` 为桥侧最新状态快照（可选）；`sdk.state` 用 `data` 返回结构化状态，面板直接展开：
-
-```json
-{ "ok": true, "tool": "sdk.state", "data": { "module": "uxr", "testMode": true, "viewer": {...}, "slam": "tracking", "ray": { "hover": "Cube", "selected": null } } }
-```
+`state` / `data` 也都是 JSON 字符串，插件侧会解析成对象再返回给前端。
 
 ## 工具表
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `test_mode.enable` | — | 开测试模式：输入锁定鼠标、射线走测试链路 |
-| `test_mode.disable` | — | 关测试模式，恢复自动输入切换 |
-| `test_mode.reset` | — | 关测试模式并清空测试位姿 |
-| `viewer.set_pose` | `x,y,z`（必填，米）+ `yaw,pitch`（度，可选） | 设置相机父级（ViewerRoot）位姿 |
-| `viewer.reset` | — | 相机父级位姿归零 |
-| `input.move_delta` | `dx,dy`（必填） | 按单位平移指针 |
-| `input.press` | `button`（必填，如 `trigger`/`grip`/`primary`） | 按下指针按钮 |
-| `input.release` | `button`（必填） | 抬起指针按钮 |
-| `sdk.state` | — | 读取 SDK 状态 |
+| `sdk.health` | — | 探活：`data` 返回 `{ok,app,version,protocol,tools[]}` |
+| `sdk.state` | — | 读取相机控制器状态：`{module,attached,testMode,x,y,z,yaw,pitch,roll}` |
+| `camera.attach` | — | 激活相机控制器：`Camera.main` 挂到控制器 TSF 下（TSF 初始位姿为原点），暂停 `RKCameraRig` 写入 |
+| `camera.detach` | — | 解除接管：相机还原到原父级/局部 pose，恢复 `RKCameraRig` |
+| `camera.set_pose` | `x,y,z`（必填，米）+ `yaw,pitch,roll`（度） | 设置控制器 TSF 位姿；未接管时先自动接管 |
+| `viewer.set_pose` | 同上 | `camera.set_pose` 的别名 |
+| `viewer.reset` | — | TSF 位姿归零（原点 + identity） |
+| `test_mode.enable` / `disable` / `reset` | — | 置/清 `TestModeEnabled` 标志，`reset` 同时归零位姿 |
+| `input.move_delta` / `input.press` / `input.release` | — | 预留；当前返回 `input-unsupported`（交互走 3DoF 射线） |
 
-参数在插件侧先校验（白名单 + 必填 + 类型 + 丢弃未知键），不合法直接返回，
-不会发起 HTTP 请求。
+参数在插件侧先校验（白名单 + 必填 + 类型 + 丢弃未知键），不合法直接返回，不会发起连接。
 
 ## 插件侧错误码
 
-| code | HTTP | 含义 |
+| code | HTTP（`/orbit/bridge` 路由） | 含义 |
 |---|---|---|
 | `bridge-bad-tool` | 400 | 工具不在白名单 |
 | `bridge-bad-args` | 400 | 参数缺失 / 类型不对 |
 | `bridge-not-configured` | 503 | 没配端口，也没 `adb forward` |
-| `bridge-unreachable` | 502 | 连不上（forward 在但桥没起、或端口错） |
+| `bridge-unreachable` | 502 | 连不上（forward 在但服务没起、或端口错） |
 | `bridge-timeout` | 504 | 超过调用超时（默认 5s） |
 | `bridge-bad-response` | 502 | 桥返回不是 JSON |
-| `bridge-error` | 502 | 桥内部错误（透传桥的 `error.message`） |
+| `bridge-error` | 502 | 服务内部错误（透传 `message`） |
+| `input-unsupported` | 502 | 设备侧明确拒绝（如 `input.*`） |
 
-## 接入（目标 app 侧）
+## SDK 侧实现
 
-1. 在 app 内起一个极小 HTTP server（Unity 可用 `HttpListener`，注意线程与主线程派发），
-   监听固定端口（默认 `47654`），实现上面两个端点；
-2. 每个工具调用切回主线程执行 UXR SDK 的对应 API，结果写 `state`/`data`；
-3. 启动后在日志打印 `listening on 47654`，便于对端口；
-4. 插件侧：侧栏「UXR 测试桥」区填端口 → 「桥接」（自动 `adb forward`）→ 状态变「就绪」。
+见 `rokid_uxr_sdk/Documentation~/modules/orbit-control.md`。要点：
 
-插件端口解析优先级：`ORBIT_BRIDGE_PORT`（env）> `~/.orbit-uxr/config.json` 的 `bridgePort`
-> 未配置。设备侧端口：`ORBIT_BRIDGE_REMOTE_PORT` > `bridgeRemotePort` > 与本地端口相同。
-面板「桥接」会把两个端口写回配置，便于下次回填。
+- 纯 C# 的 `TcpListener` + WS 握手/分帧，不依赖 AAR 里的 Java Service；
+- `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` 随 app 自动创建宿主；
+- 请求排队到主线程执行（2s 超时回 `bridge-timeout`），避免在 socket 线程碰 Unity API；
+- 相机接管在 `CameraControllerLayer`：记录原父级 → 停 `RKCameraRig` → 新建原点 TSF → 相机 `SetParent(tsf, true)`，
+  首帧不跳变。
+
+## 接入（真机）
+
+1. app 集成 SDK 后启动，服务自动监听 `47654`（可用 `OrbitControlService.Initialize(port)` 改）；
+2. 本机：`adb forward tcp:47654 tcp:47654`；
+3. 插件：`POST /orbit/bridge/connect {"port":47654}`（内部执行 forward + 探活），
+   或写 `~/.orbit-uxr/config.json` 的 `bridgePort` / `bridgeRemotePort`；
+4. 之后 `POST /orbit/bridge {"tool":"camera.attach"}` 即可接管。
+
+端口解析优先级：`ORBIT_BRIDGE_PORT`（env）> config `bridgePort` > 未配置；
+设备侧端口：`ORBIT_BRIDGE_REMOTE_PORT` > `bridgeRemotePort` > 与本地端口相同。
 
 ## 手动验证
 
-面板手测不需要真机桥：先起本机假桥（协议同款，返回固定状态）：
+离线（不需要真机）：
 
 ```sh
-node test/fixtures/mock-bridge.mjs 47654    # 打印 mock UXR Test Bridge: http://127.0.0.1:47654
+node test/fixtures/mock-bridge.mjs 47654     # ws://127.0.0.1:47654
+node --test test/bridge.test.js              # 参数校验 / 错误码 / 状态推导 / 路由
 ```
 
-侧栏「UXR 测试桥」填 47654 → 「桥接」→ 状态变「就绪 · v1.2.3」，再点测试模式 / 应用位姿 / SDK 状态。
-
-手动 curl：
+真机：
 
 ```sh
-curl -s http://127.0.0.1:47654/orbit/health | jq .
 adb forward tcp:47654 tcp:47654
-curl -s -X POST http://127.0.0.1:47654/orbit/tool \
-  -H 'content-type: application/json' \
-  -d '{"tool":"test_mode.enable","args":{},"protocol":1}' | jq .
-adb forward --list     # 确认 tcp:47654 在列表里
+node -e '
+const ws = new WebSocket("ws://127.0.0.1:47654");
+ws.onopen = () => ws.send(JSON.stringify({ tool: "camera.attach", args: "{}" }));
+ws.onmessage = (e) => { console.log(e.data); ws.close(); };
+ws.onerror = () => console.log("unreachable");
+'
+adb forward --list
 adb forward --remove tcp:47654
 ```
 
-离线回归：`node --test test/bridge.test.js`（用 `test/fixtures/mock-bridge.mjs` + 假 adb，
-不依赖真机）。
+`camera.attach` 之后应该看到 `attached: true`，并且画面被 TSF 接管（位姿可被 `camera.set_pose` 驱动）；
+`camera.detach` 后恢复由 `RKCameraRig` 驱动。
+
+## 旧版（v1，HTTP）
+
+v1 是 HTTP 的 `GET /orbit/health` + `POST /orbit/tool`，已由 v2 取代；插件保留 `docs/bridge-protocol.md`
+历史版本只为对照。若目标是只实现了 v1 的 app，会收到 `bridge-timeout` / `bridge-bad-response`，
+不会静默成功。

@@ -202,3 +202,154 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
 
 export const WS_TEXT = OP_TEXT
 export const WS_BINARY = OP_BINARY
+
+// —— 客户端（插件 → SDK 内 OrbitControl 服务）——
+
+/**
+ * 连接一个 WS 服务端，返回 { send(text), next(timeoutMs), close() }。
+ * 用 Node 内置全局 WebSocket（Node 22+），不引第三方依赖。
+ */
+export function openWsClient(port, { host = '127.0.0.1', timeoutMs = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let socket
+    try {
+      socket = new WebSocket(`ws://${host}:${port}`)
+    } catch (error) {
+      reject(error)
+      return
+    }
+
+    const queue = []
+    const waiters = []
+    let closed = false
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try {
+        socket.close()
+      } catch {}
+      const error = new Error('WebSocket 连接超时')
+      error.code = 'bridge-timeout'
+      reject(error)
+    }, timeoutMs)
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+    }
+
+    socket.addEventListener('open', () => {
+      finish()
+      resolve({
+        send(text) {
+          if (closed) throw new Error('WebSocket 已关闭')
+          socket.send(text)
+        },
+        next(waitMs = timeoutMs) {
+          if (queue.length) return Promise.resolve(queue.shift())
+          return new Promise((resolveNext, rejectNext) => {
+            const waiter = {
+              resolve: resolveNext,
+              timer: setTimeout(() => {
+                const index = waiters.indexOf(waiter)
+                if (index >= 0) waiters.splice(index, 1)
+                const error = new Error('等待桥响应超时')
+                error.code = 'bridge-timeout'
+                rejectNext(error)
+              }, waitMs),
+            }
+            waiters.push(waiter)
+            if (closed) {
+              clearTimeout(waiter.timer)
+              const index = waiters.indexOf(waiter)
+              if (index >= 0) waiters.splice(index, 1)
+              rejectNext(new Error('WebSocket 已关闭'))
+            }
+          })
+        },
+        close() {
+          closed = true
+          for (const waiter of waiters.splice(0)) {
+            clearTimeout(waiter.timer)
+            waiter.reject(new Error('WebSocket 已关闭'))
+          }
+          try {
+            socket.close()
+          } catch {}
+        },
+      })
+    })
+
+    socket.addEventListener('message', (event) => {
+      const text = typeof event.data === 'string' ? event.data : String(event.data)
+      if (waiters.length) {
+        const waiter = waiters.shift()
+        clearTimeout(waiter.timer)
+        waiter.resolve(text)
+      } else {
+        queue.push(text)
+      }
+    })
+
+    socket.addEventListener('error', () => {
+      if (settled) return
+      finish()
+      const error = new Error('WebSocket 连接失败')
+      error.code = 'bridge-unreachable'
+      reject(error)
+    })
+
+    socket.addEventListener('close', () => {
+      closed = true
+      for (const waiter of waiters.splice(0)) {
+        clearTimeout(waiter.timer)
+        waiter.reject(new Error('WebSocket 已关闭'))
+      }
+    })
+  })
+}
+
+/**
+ * 测试用最小 WS 服务端：onText(text) 返回响应字符串（可为 Promise）。
+ * @returns {Promise<{port:number, url:string, close:()=>Promise<void>}>}
+ */
+export async function startWsServer({ port = 0, host = '127.0.0.1', onText } = {}) {
+  const { createServer } = await import('node:http')
+
+  const server = createServer((_req, res) => {
+    res.writeHead(426, { 'content-type': 'text/plain' })
+    res.end('WebSocket only')
+  })
+
+  server.on('upgrade', (req, socket, head) => {
+    const conn = upgradeToWebSocket(req, socket, head, {
+      onMessage: (data, isText) => {
+        if (!isText) return
+        Promise.resolve()
+          .then(() => onText(data.toString('utf8')))
+          .then((reply) => {
+            if (typeof reply === 'string') conn.text(reply)
+          })
+          .catch((error) => {
+            conn.text(JSON.stringify({ ok: false, code: 'bridge-error', message: String(error && error.message) }))
+          })
+      },
+    })
+    if (!conn) return
+  })
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, host, resolve)
+  })
+
+  const address = server.address()
+  return {
+    port: address.port,
+    url: `ws://${host}:${address.port}`,
+    close: () => new Promise((done) => server.close(() => done())),
+  }
+}

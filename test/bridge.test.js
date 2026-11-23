@@ -153,7 +153,7 @@ test('callBridge：成功 / 未知工具 / 参数错 / 桥内错误', async () =
     assert.equal(ok.ok, true)
     assert.equal(ok.data.module, 'uxr-test-bridge')
     assert.equal(bridge.calls.length, 1)
-    assert.equal(bridge.calls[0].protocol, 1)
+    assert.deepEqual(bridge.calls[0].args, {})
 
     const pose = await callBridge('viewer.set_pose', { x: 0, y: 1.6, z: -2 }, { target })
     assert.equal(pose.ok, true)
@@ -216,8 +216,9 @@ test('bridgeHealth：可达时带回工具表与设备信息', async () => {
     assert.equal(health.reachable, true)
     assert.equal(health.app, 'orbit-test-bridge')
     assert.equal(health.version, '1.2.3')
-    assert.equal(health.tools.length, 9)
-    assert.equal(health.device.serial, 'fake-serial')
+    assert.equal(health.tools.length, 13)
+    assert.ok(health.tools.includes('camera.attach'))
+    assert.ok(health.tools.includes('sdk.health'))
   } finally {
     await bridge.close()
   }
