@@ -11,7 +11,6 @@
 | dev | DEV-003 | P0 | review | lead | 修复 better-sidebar 接管右栏后插件页签不显示 |
 | dev | DEV-004 | P0 | review | lead | 修复 scrcpy 投屏连接失败（scid 溢出 + 握手顺序 + 连接竞态） |
 | dev | DEV-005 | P0 | review | lead | 修复投屏黑屏：WebCodecs codec 字符串不合法 |
-| dev | DEV-006 | P0 | review | lead | UXR 测试桥接入 + 侧栏测试模式面板 |
 
 ## 等人拍板
 
@@ -20,11 +19,12 @@
 | dev | DEV-003 | P0 | review | lead | 修复 better-sidebar 接管右栏后插件页签不显示 |
 | dev | DEV-004 | P0 | review | lead | 修复 scrcpy 投屏连接失败（scid 溢出 + 握手顺序 + 连接竞态） |
 | dev | DEV-005 | P0 | review | lead | 修复投屏黑屏：WebCodecs codec 字符串不合法 |
-| dev | DEV-006 | P0 | review | lead | UXR 测试桥接入 + 侧栏测试模式面板 |
 
 ## 待处理
 
-（无）
+| 工作流 | 任务ID | 优先级 | 描述 | 登记日期 |
+|--------|--------|--------|------|----------|
+| dev | DEV-006 | P0 | UXR 测试桥接入 + 侧栏测试模式面板 | 2026-11-23（用户指令：UXR 控制的逻辑和 UI 先不做 → 暂缓回 todo；插件侧实现与 mock 桥测试已就位，恢复时直接验收） |
 
 ## 最近完成
 
@@ -34,5 +34,5 @@
 | dev | DEV-002 | P1 | 新增命令中心独立插件（命令注册表 + 侧栏可视化运行 + agent tool） | 2026-11-23 |
 | dev | DEV-007 | P0 | 修复投屏黑屏：Display 动态跟随（3840×1200 眼镜屏）+ 原生分辨率 + 中途加入无关键帧 | 2026-11-23 |
 
-*最后更新：2026-11-23 17:06*
+*最后更新：2026-11-23 17:15*
 <!-- awf:status:end -->
