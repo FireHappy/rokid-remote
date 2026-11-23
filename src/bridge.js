@@ -1,48 +1,184 @@
 // Orbit UXR —— UXR 测试桥（SDK 侧测试模式的本地通道）
 //
-// 目标链路：插件 → 本机 loopback → adb forward → 目标 app 的 Test Bridge → UXR SDK 测试模式
+// 目标链路：插件 → 本机 loopback（adb forward）→ 目标 app 的 Test Bridge → UXR SDK 测试模式
 //   test_mode.enable / disable / reset
 //   viewer.set_pose / reset
 //   input.move_delta / press / release
 //   sdk.state
 //
-// 桥尚未接入时，所有调用返回 { ok:false, code:'bridge-not-configured' }，
-// 由服务端路由原样透传，前端据此显示「待接入」，不阻塞面板其它功能。
+// 协议（目标 app 侧实现，见 docs/bridge-protocol.md）：
+//   GET  /orbit/health → { ok, app, version, protocol, tools[], device{serial,displayId} }
+//   POST /orbit/tool   ← { tool, args, protocol }
+//                      → { ok, tool, state?, data?, error? }
+//
+// 端口来源：ORBIT_BRIDGE_PORT（env）> ~/.orbit-uxr/config.json 的 bridgePort；都没有 = 未接入。
+// 转发：connect 时执行 `adb forward tcp:<port> tcp:<remotePort>`，disconnect 时 `--remove`。
+// 未接入 / 不可达时返回结构化错误（bridge-not-configured / bridge-unreachable / bridge-timeout），
+// 由服务端路由原样透传，前端据此显示状态，不阻塞面板其它功能。
 
-const DEFAULT_PORT = 47654
+import { adbRaw, readConfig } from './device.js'
 
-export function bridgeBaseUrl() {
-  const port = process.env.ORBIT_BRIDGE_PORT || DEFAULT_PORT
-  const host = process.env.ORBIT_BRIDGE_HOST || '127.0.0.1'
-  return `http://${host}:${port}`
+export const DEFAULT_BRIDGE_PORT = 47654
+export const BRIDGE_PROTOCOL = 1
+
+/**
+ * 允许转发的工具及参数约束。
+ * args: true 表示可选，'number' / 'string' 表示类型；required 为必填项。
+ */
+export const BRIDGE_TOOLS = {
+  'test_mode.enable': { desc: '开启 UXR 测试模式（输入链路锁定为鼠标）', args: {}, required: [] },
+  'test_mode.disable': { desc: '关闭 UXR 测试模式，恢复自动输入切换', args: {}, required: [] },
+  'test_mode.reset': { desc: '复位测试模式（关闭并清空测试位姿）', args: {}, required: [] },
+  'viewer.set_pose': {
+    desc: '设置相机父级（ViewerRoot）位姿：位置 + yaw/pitch',
+    args: { x: 'number', y: 'number', z: 'number', yaw: 'number', pitch: 'number' },
+    required: ['x', 'y', 'z'],
+  },
+  'viewer.reset': { desc: '相机父级位姿归零', args: {}, required: [] },
+  'input.move_delta': { desc: '按屏幕像素/设备单位平移指针', args: { dx: 'number', dy: 'number' }, required: ['dx', 'dy'] },
+  'input.press': { desc: '按下指针按钮（如 trigger / grip / primary）', args: { button: 'string' }, required: ['button'] },
+  'input.release': { desc: '抬起指针按钮', args: { button: 'string' }, required: ['button'] },
+  'sdk.state': { desc: '读取 SDK 状态（module/viewer/slam/ray/hover/selected/pointer）', args: {}, required: [] },
 }
 
-/** 判断是否配置了测试桥（仅环境变量显式开启时） */
-export function bridgeConfigured() {
-  return Boolean(process.env.ORBIT_BRIDGE_PORT)
+export function toolNames() {
+  return Object.keys(BRIDGE_TOOLS)
+}
+
+/** 桥基地址（host:port） */
+export function bridgeBaseUrl(port) {
+  const p = Number(port) || DEFAULT_BRIDGE_PORT
+  const host = process.env.ORBIT_BRIDGE_HOST || '127.0.0.1'
+  return `http://${host}:${p}`
 }
 
 /**
- * 调用测试桥工具。
- * @param {string} tool 工具名，如 test_mode.enable
- * @param {object} args 参数
- * @param {number} timeoutMs 超时
+ * 解析桥目标：env 优先，其次配置文件。
+ * @returns {Promise<{port:number|null, remotePort:number|null, host:string, source:'env'|'config'|null,
+ *   configured:boolean, serial:string|null}>}
  */
-export async function callBridge(tool, args = {}, timeoutMs = 5000) {
-  if (!bridgeConfigured()) {
+export async function resolveBridgeTarget(conf) {
+  const config = conf || (await readConfig())
+  const envPort = Number(process.env.ORBIT_BRIDGE_PORT) || 0
+  const confPort = Number(config.bridgePort) || 0
+  const port = envPort || confPort || 0
+  const remotePort =
+    Number(process.env.ORBIT_BRIDGE_REMOTE_PORT) || Number(config.bridgeRemotePort) || port || 0
+  const source = envPort ? 'env' : confPort ? 'config' : null
+  return {
+    port: port || null,
+    remotePort: remotePort || null,
+    host: process.env.ORBIT_BRIDGE_HOST || '127.0.0.1',
+    source,
+    configured: Boolean(port),
+    serial: config.serial || null,
+  }
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 校验工具名与参数；返回清洗后的 args（只保留声明过的键）。
+ * @returns {{ok:boolean, code?:string, message?:string, args?:object}}
+ */
+export function validateToolArgs(tool, args) {
+  const spec = BRIDGE_TOOLS[tool]
+  if (!spec) {
     return {
       ok: false,
-      code: 'bridge-not-configured',
-      message: 'UXR Test Bridge 未接入：设置 ORBIT_BRIDGE_PORT（adb forward 本地端口）后可用',
+      code: 'bridge-bad-tool',
+      message: `未知测试桥工具：${tool}（可用：${toolNames().join(', ')}）`,
     }
   }
+  if (args !== undefined && args !== null && !isPlainObject(args)) {
+    return { ok: false, code: 'bridge-bad-args', message: 'args 必须是对象' }
+  }
+  const input = args || {}
+  const clean = {}
+  for (const [key, type] of Object.entries(spec.args)) {
+    const value = input[key]
+    if (value === undefined || value === null) {
+      if (spec.required.includes(key)) {
+        return { ok: false, code: 'bridge-bad-args', message: `缺少参数：${key}` }
+      }
+      continue
+    }
+    if (type === 'number') {
+      const num = Number(value)
+      if (!Number.isFinite(num)) {
+        return { ok: false, code: 'bridge-bad-args', message: `参数 ${key} 必须是数字` }
+      }
+      clean[key] = num
+    } else if (type === 'string') {
+      const text = String(value)
+      if (!text) {
+        return { ok: false, code: 'bridge-bad-args', message: `参数 ${key} 不能为空` }
+      }
+      clean[key] = text
+    }
+  }
+  return { ok: true, args: clean }
+}
+
+/** 探活：GET /orbit/health；不可达时返回 {reachable:false, error}，不抛异常 */
+export async function bridgeHealth(port, timeoutMs = 1200) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(`${bridgeBaseUrl()}/orbit/tool`, {
+    const res = await fetch(`${bridgeBaseUrl(port)}/orbit/health`, { signal: controller.signal })
+    const text = await res.text()
+    let payload = null
+    try {
+      payload = text ? JSON.parse(text) : null
+    } catch {
+      return { reachable: false, error: 'health 返回不是 JSON', status: res.status }
+    }
+    if (!res.ok || !payload || payload.ok !== true) {
+      return { reachable: false, error: (payload && payload.message) || `health 状态 ${res.status}`, status: res.status }
+    }
+    return { reachable: true, ...payload }
+  } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError'
+    return {
+      reachable: false,
+      code: aborted ? 'bridge-timeout' : 'bridge-unreachable',
+      error: aborted ? '测试桥探活超时' : error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 调用测试桥工具（参数校验 → 未配置拦截 → HTTP 转发 → 归一化返回）。
+ * @param {string} tool
+ * @param {object} args
+ * @param {{timeoutMs?:number, target?:object}} opts
+ */
+export async function callBridge(tool, args = {}, opts = {}) {
+  const checked = validateToolArgs(tool, args)
+  if (!checked.ok) return { ok: false, tool, code: checked.code, message: checked.message }
+
+  const target = opts.target || (await resolveBridgeTarget())
+  if (!target.configured) {
+    return {
+      ok: false,
+      tool,
+      code: 'bridge-not-configured',
+      message: 'UXR Test Bridge 未接入：先在面板填桥端口并点「桥接」（adb forward），或设置 ORBIT_BRIDGE_PORT',
+    }
+  }
+
+  const timeoutMs = Number(opts.timeoutMs) || 5000
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${bridgeBaseUrl(target.port)}/orbit/tool`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tool, args }),
+      body: JSON.stringify({ tool, args: checked.args, protocol: BRIDGE_PROTOCOL }),
       signal: controller.signal,
     })
     const text = await res.text()
@@ -50,16 +186,165 @@ export async function callBridge(tool, args = {}, timeoutMs = 5000) {
     try {
       payload = text ? JSON.parse(text) : null
     } catch {
-      payload = { raw: text }
+      payload = null
     }
-    return { ok: res.ok, status: res.status, ...(payload || {}) }
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, tool, code: 'bridge-bad-response', message: `桥返回无法解析（HTTP ${res.status}）` }
+    }
+    if (!res.ok || payload.ok === false) {
+      return {
+        ok: false,
+        tool,
+        code: (payload.error && payload.error.code) || 'bridge-error',
+        message:
+          (payload.error && payload.error.message) ||
+          payload.message ||
+          `桥返回 HTTP ${res.status}`,
+        status: res.status,
+        data: payload.data,
+      }
+    }
+    return { ...payload, ok: true, tool: payload.tool || tool }
   } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError'
     return {
       ok: false,
-      code: 'bridge-unreachable',
-      message: error instanceof Error ? error.message : String(error),
+      tool,
+      code: aborted ? 'bridge-timeout' : 'bridge-unreachable',
+      message: aborted
+        ? `测试桥调用超时（${timeoutMs}ms）`
+        : error instanceof Error
+          ? error.message
+          : String(error),
     }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** 解析 `adb forward --list`：`<serial> tcp:47654 tcp:47654` / `... localabstract:xxx` */
+export function parseForwardList(text) {
+  const rows = []
+  for (const line of String(text || '').split('\n')) {
+    const m = line.trim().match(/^(\S+)\s+(tcp|localabstract|localreserved|localfilesystem):(\S+)\s+(tcp|localabstract|localreserved|localfilesystem):(\S+)$/)
+    if (!m) continue
+    rows.push({
+      serial: m[1],
+      localKind: m[2],
+      local: m[3],
+      remoteKind: m[4],
+      remote: m[5],
+      localPort: m[2] === 'tcp' ? Number(m[3]) : null,
+    })
+  }
+  return rows
+}
+
+/** 当前转发列表（失败返回 []） */
+export async function listForwards(serial) {
+  try {
+    const out = await adbRaw(['forward', '--list'], { serial: serial || undefined, timeout: 8000 })
+    return parseForwardList(out)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 建立 `tcp:<port> → tcp:<remotePort>` 转发。
+ * @returns {Promise<{ok:boolean, port:number, remotePort:number, output?:string, code?:string, message?:string}>}
+ */
+export async function bridgeForward({ port, remotePort, serial }) {
+  const local = Number(port)
+  const remote = Number(remotePort) || local
+  if (!Number.isInteger(local) || local <= 0 || local > 65535) {
+    return { ok: false, code: 'bad-port', message: '桥端口必须是 1..65535 的整数' }
+  }
+  if (!Number.isInteger(remote) || remote <= 0 || remote > 65535) {
+    return { ok: false, code: 'bad-port', message: '设备侧端口必须是 1..65535 的整数' }
+  }
+  try {
+    const out = await adbRaw(['forward', `tcp:${local}`, `tcp:${remote}`], {
+      serial: serial || undefined,
+      timeout: 8000,
+    })
+    return { ok: true, port: local, remotePort: remote, output: String(out).trim() }
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'forward-failed',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/** 拆除端口转发（忽略不存在的情况） */
+export async function bridgeUnforward({ port, serial }) {
+  const local = Number(port)
+  if (!Number.isInteger(local) || local <= 0) {
+    return { ok: false, code: 'bad-port', message: '桥端口不合法' }
+  }
+  try {
+    const out = await adbRaw(['forward', '--remove', `tcp:${local}`], {
+      serial: serial || undefined,
+      timeout: 8000,
+    })
+    return { ok: true, port: local, output: String(out).trim() }
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'unforward-failed',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/**
+ * 汇总桥状态（供 /orbit/state 与面板使用）：
+ * { configured, port, remotePort, source, forwarded, reachable, health, error }
+ */
+export async function bridgeStatus(opts = {}) {
+  const target = opts.target || (await resolveBridgeTarget(opts.config))
+  if (!target.configured) {
+    return {
+      configured: false,
+      port: null,
+      remotePort: null,
+      source: null,
+      forwarded: false,
+      reachable: false,
+      health: null,
+      error: null,
+    }
+  }
+  const forwards = await listForwards(target.serial)
+  const forwarded = forwards.some((item) => item.localPort === target.port)
+  const base = {
+    configured: true,
+    port: target.port,
+    remotePort: target.remotePort,
+    source: target.source,
+    forwarded,
+    reachable: false,
+    health: null,
+    error: null,
+  }
+  if (!forwarded || opts.probe === false) {
+    return { ...base, error: forwarded ? null : 'forward-not-established' }
+  }
+  const health = await bridgeHealth(target.port, opts.timeoutMs)
+  if (!health.reachable) {
+    return { ...base, reachable: false, error: health.error || 'bridge-unreachable', code: health.code }
+  }
+  return {
+    ...base,
+    reachable: true,
+    health: {
+      app: health.app || '',
+      version: health.version || '',
+      protocol: Number(health.protocol) || null,
+      tools: Array.isArray(health.tools) ? health.tools : [],
+      device: health.device || null,
+    },
   }
 }

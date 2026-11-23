@@ -6,6 +6,7 @@
 //   FAKE_ADB_SERVER   假 scrcpy server 脚本路径
 //   FAKE_ADB_CONTROL  控制通道收到的字节写到哪
 //   FAKE_ADB_ARGV     追加记录每次 adb 参数（每行一个 JSON 数组）
+//   FAKE_ADB_FORWARDS 记录 `adb forward` 建立的转发（JSON 数组，形如 ["tcp:47654"]）
 //   FAKE_ADB_DEVICES  `adb devices` 输出内容（默认一台 fake-serial）
 //   FAKE_ADB_PROPS    `adb shell getprop` 输出内容
 //   FAKE_ADB_DISPLAY  `adb shell dumpsys display` 输出内容
@@ -72,10 +73,56 @@ const main = () => {
   }
 
   if (command === 'forward') {
+    const forwardsFile = process.env.FAKE_ADB_FORWARDS
+    const readForwards = () => {
+      if (!forwardsFile) return []
+      try {
+        const list = JSON.parse(readFileSync(forwardsFile, 'utf8'))
+        return Array.isArray(list) ? list : []
+      } catch {
+        return []
+      }
+    }
+    const writeForwards = (list) => {
+      if (forwardsFile) writeFileSync(forwardsFile, JSON.stringify(list))
+    }
+
+    // `adb forward --list`：输出 `<serial> <local> <remote>`
+    if (params[0] === '--list') {
+      let list = readForwards()
+      if (!list.length) {
+        // 兼容旧用例：只用 state 文件记录端口
+        try {
+          const { port } = JSON.parse(readFileSync(state, 'utf8'))
+          if (port) list = [`tcp:${port}`]
+        } catch {
+          /* 无状态 */
+        }
+      }
+      return ok(list.map((local) => `fake-serial ${local} ${local}\n`).join(''))
+    }
+
+    // `adb forward --remove <local>`
+    if (params[0] === '--remove') {
+      const target = String(params[1] || '')
+      writeForwards(readForwards().filter((local) => local !== target))
+      try {
+        const st = JSON.parse(readFileSync(state, 'utf8'))
+        if (st.port && target === `tcp:${st.port}`) writeFileSync(state, JSON.stringify({ port: null }))
+      } catch {
+        /* 无状态 */
+      }
+      return ok('')
+    }
+
     const target = params.find((item) => item.startsWith('tcp:'))
     const port = target ? Number(target.slice(4)) : null
+    if (target) {
+      const kept = readForwards().filter((local) => local.split(':')[0] !== target.split(':')[0])
+      writeForwards(kept.concat(target))
+    }
     writeFileSync(state, JSON.stringify({ port }))
-    return ok(`${params[0]}\n`)
+    return ok('')
   }
 
   if (command === 'exec-out' && params[0] === 'screencap') {

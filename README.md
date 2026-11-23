@@ -22,7 +22,7 @@
 | scrcpy | `src/scrcpy/` | 直接说 scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、access unit 组装、触摸注入、display_id 选择 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流，多个页签共享；无人观看 20s 后自动停 |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包 |
-| 测试桥 | `src/bridge.js` | 本机 loopback 通道，转发 `test_mode.* / viewer.* / input.* / sdk.state` |
+| 测试桥 | `src/bridge.js` | 协议校验 + `adb forward` 通道 + 探活/状态：`test_mode.* / viewer.* / input.* / sdk.state`（协议见 `docs/bridge-protocol.md`） |
 | 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备详情、Display 下拉、IP:端口连接、截屏/录屏 |
 
 ## 路由
@@ -37,7 +37,11 @@ POST /orbit/swipe      {from,to,durationMs}
 POST /orbit/key        {keycode}
 POST /orbit/connect    {serial} 或 {host,port}   → adb connect，并写回 ~/.orbit-uxr/config.json
 POST /orbit/display    {displayId,serial?}      → 保存 displayId 并停掉该设备旧投屏会话
-POST /orbit/bridge     {tool,args}
+POST /orbit/bridge     {tool,args}          → 校验后转发测试桥；错误码 bad-tool/bad-args→400，
+                                              not-configured→503，timeout→504，其它桥错→502
+POST /orbit/bridge/connect    {port?,remotePort?,serial?}
+                                            → 端口写回配置 + adb forward + 探活 → {forwarded,reachable,health}
+POST /orbit/bridge/disconnect {port?,serial?} → 拆除 adb forward
 GET  /orbit/scrcpy                → { sessions: [...] }
 POST /orbit/scrcpy/stop           → 停会话 {serial?}
 WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
@@ -54,7 +58,8 @@ WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
 | `ORBIT_SERIAL` | 目标设备 serial（如 `192.168.4.173:5555`） | 读 `~/.orbit-uxr/config.json`，再回退第一台在线设备 |
 | `ORBIT_CONFIG` | 配置文件路径（测试注入用） | `~/.orbit-uxr/config.json` |
 | `ORBIT_ADB` | adb 可执行文件 | `adb` |
-| `ORBIT_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`） | 未设置 = 桥未接入 |
+| `ORBIT_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`；优先于配置） | 未设置则读 config 的 `bridgePort` |
+| `ORBIT_BRIDGE_REMOTE_PORT` | 设备侧桥端口（forward 的目标） | 与本地端口相同 |
 | `ORBIT_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
 | `ORBIT_MAX_SIZE` | scrcpy 视频长边像素上限 | `1280` |
 | `ORBIT_BIT_RATE` | 视频码率（bps） | `4000000` |
@@ -63,7 +68,7 @@ WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
 | `ORBIT_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
 | `ORBIT_DEBUG` | 打开 scrcpy/流/重连日志 | 关 |
 
-`~/.orbit-uxr/config.json` 记录 `{ serial, host, port, displayId }`：侧栏「连接」写入
+`~/.orbit-uxr/config.json` 记录 `{ serial, host, port, displayId, bridgePort, bridgeRemotePort }`：侧栏「连接」写入
 host/port/serial，Display 下拉写入 displayId；服务端每 10s 检查一次该 TCP serial，
 掉线自动 `adb connect`（对齐 master 设备模块的重连定时器）。
 
@@ -121,18 +126,34 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 
 最后一条决定点击是否真的进了 UXR 的输入系统（见「UXR 输入链路」）。
 
-## UXR 测试桥（待接入）
+## UXR 测试桥
 
-目标 app 内的最小桥（Unity 侧）需要提供：
+插件侧通道已实现：端口解析（env > config）、`adb forward` 建立/拆除、`/orbit/health` 探活、
+工具白名单与参数校验、错误码到 HTTP 状态的映射，以及侧栏面板的状态与操作。
+协议细节（端点、返回、错误码、接入手顺）见 [docs/bridge-protocol.md](docs/bridge-protocol.md)。
+
+面板能力（「UXR 测试桥」区）：
+
+- 状态徽标：未配置 / 已配置 · 未转发 / 已转发 · 无响应 / 就绪（带桥版本）；
+- 端口输入 + 「桥接」「断开」：桥接 = 写配置 + `adb forward tcp:<port> tcp:<remote>` + 探活；
+- 开 / 关 / 复位测试模式；
+- 相机父级：X/Y/Z 输入 + yaw/pitch 滑杆 → `viewer.set_pose`，「位姿归零」→ `viewer.reset`；
+- 输入注入：←↑↓→ 方向 pad（`input.move_delta`）+ 「按下」「抬起」（`input.press/release`，默认 `trigger`）；
+- 「SDK 状态」：`sdk.state` 结构化结果直接展开。
+
+目标 app 内的最小桥（Unity 侧，仍需接入）提供：
 
 ```text
-test_mode.enable / disable / reset
-viewer.set_pose(pose) / viewer.reset()
-input.move_delta(dx,dy) / press(button) / release(button)
-sdk.state()  → { module, viewer, slam, ray, hover, selected, pointer }
+GET  /orbit/health → { ok, app, version, protocol, tools[], device{serial,displayId} }
+POST /orbit/tool   ← { tool, args, protocol } → { ok, tool, state?, data?, error? }
+工具：test_mode.enable / disable / reset
+      viewer.set_pose{x,y,z,yaw,pitch} / viewer.reset
+      input.move_delta{dx,dy} / press{button} / release{button}
+      sdk.state → { module, testMode, viewer, slam, ray{hover,selected}, pointer }
 ```
 
-插件侧只负责转发，不内嵌 Unity 逻辑；桥可用性由 `POST /orbit/bridge` 的返回体现。
+插件侧只负责转发与状态，不内嵌 Unity 逻辑。离线回归用 `test/fixtures/mock-bridge.mjs`
+（`node --test test/bridge.test.js`），不依赖真机。
 
 ## 设计约束
 
@@ -144,7 +165,8 @@ sdk.state()  → { module, viewer, slam, ray, hover, selected, pointer }
 ## 状态
 
 - 阶段：v0.1 骨架 + 设备/投屏模块移植（设备详情、Display 选择、IP:端口配置与 10s 重连、
-  截屏/录屏已实现；测试桥为透传占位）
+  截屏/录屏已实现）；UXR 测试桥插件侧通道 + 侧栏面板已实现（协议 `docs/bridge-protocol.md`，
+  mock 桥离线回归通过），**Unity 侧 Test Bridge 尚待接入**
 - 待验证：`adb shell input` 注入能否驱动 UXR 的 VirtualController 链路（设备在线后第一步）；
   真机上 `display_id` 与 `dumpsys display` 的解析结果需按机型核对
 
