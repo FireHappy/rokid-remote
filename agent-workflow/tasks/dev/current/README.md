@@ -6,3 +6,4 @@
 |----|--------|------|-------|------|
 | DEV-003 | P0 | review | lead | 修复 better-sidebar 接管右栏后插件页签不显示 |
 | DEV-004 | P0 | review | lead | 修复 scrcpy 投屏连接失败（scid 溢出 + 握手顺序 + 连接竞态） |
+| DEV-005 | P0 | review | lead | 修复投屏黑屏：WebCodecs codec 字符串不合法 |
