@@ -4,8 +4,10 @@
 //   1) adb push vendor/scrcpy-server → 设备
 //   2) adb forward tcp:<port> localabstract:scrcpy_<scid>
 //   3) adb shell 起 server（tunnel_forward=true / send_frame_meta=false）
-//   4) 第一路 socket 读视频：1 字节 dummy + 64 字节设备名 + 4 字节 codec + 8 字节宽高
-//   5) 第二路 socket 走控制：再读 1 字节 dummy，之后写 INJECT_TOUCH_EVENT
+//   4) 第一路 socket 读视频：先收 1 字节 dummy；随后必须先连第二路控制 socket，
+//      server 才会在视频 socket 上发 64 字节设备名 + 4 字节 codec + 8 字节宽高
+//   5) 第二路 socket 走控制：没有 dummy，之后写 INJECT_TOUCH_EVENT
+//   scid 必须 ≤ 0x7fffffff（server 用 Integer.parseInt(scid, 16)）
 //
 // 事件：
 //   'config' {codec, width, height, deviceName}
@@ -229,7 +231,9 @@ export class ScrcpySession extends EventEmitter {
     const serverJar = await readFile(this.serverJar).catch(() => null)
     if (!serverJar) throw new Error('scrcpy-server-jar-missing: ' + this.serverJar)
 
-    this.scid = randomBytes(4).toString('hex')
+    // scrcpy server 用 Integer.parseInt(scid, 16) 解析，必须落在 int31 内，
+    // 否则高位为 1 的 8 位 hex 会直接抛 NumberFormatException（启动即断流）。
+    this.scid = (randomBytes(4).readUInt32BE(0) & 0x7fffffff).toString(16).padStart(8, '0')
     const remoteJar = `/data/local/tmp/scrcpy-server-${this.serverVersion}_${this.scid}`
     this.port = await freePort()
 
@@ -275,10 +279,25 @@ export class ScrcpySession extends EventEmitter {
       }
     })
 
-    // 视频 socket：dummy(1) + 设备名(64) + codec(4) + 宽高(8)
-    this.video = await waitForPort(this.port, 10000)
-    const videoReader = new SocketReader(this.video)
-    await videoReader.read(DUMMY)
+    // adb forward 的 TCP 监听是先于设备端 abstract socket 就绪的：过早连上会让
+    // adbd 直接报 "failed to connect to localabstract"，握手读到的是空 socket。
+    // 因此握手失败要换一条连接重试，直到 server 真正 accept。
+    // 1) 视频 socket：server accept 后立刻写 1 字节 dummy，随后阻塞在
+    //    LocalServerSocket.accept() 等待 control 连接——设备名与视频头要等
+    //    control 连接建立后才会发出（scrcpy 3.x DesktopConnection.open 的顺序）。
+    const video = await this._openStream(10000, async (reader) => {
+      await reader.read(DUMMY)
+    })
+    this.video = video.socket
+    const videoReader = video.reader
+
+    // 2) 控制 socket：必须赶在读设备名前连上；同一 forward 端口的第二条连接。
+    //    只会有第一个 socket 收到 dummy，控制连接上不再有 dummy。
+    this.control = (
+      await this._openStream(5000, async () => {})
+    ).socket
+
+    // 3) 视频头：设备名(64) + codec(4) + 宽高(8)
     const nameBuf = await videoReader.read(64)
     this.deviceName = nameBuf.toString('utf8').replace(/\0+$/, '')
     this.codec = (await videoReader.read(4)).toString('utf8')
@@ -295,11 +314,6 @@ export class ScrcpySession extends EventEmitter {
       deviceName: this.deviceName,
     })
 
-    // 控制 socket：再连一次，读 dummy
-    this.control = await waitForPort(this.port, 5000)
-    const controlReader = new SocketReader(this.control)
-    await controlReader.read(DUMMY)
-
     videoReader.forward((chunk) => this._onVideo(chunk))
     this.video.on('error', (error) => this.emit('error', error))
     this.video.on('close', () => {
@@ -307,6 +321,35 @@ export class ScrcpySession extends EventEmitter {
       this.emit('end', { reason: 'video-closed' })
     })
     this.log(`scrcpy 已连接 ${this.serial} ${this.width}x${this.height} codec=${this.codec}`)
+  }
+
+  /** 连接本端 forward 端口并完成握手；server 尚未 accept 时换连接重试 */
+  async _openStream(timeoutMs, handshake) {
+    const deadline = Date.now() + timeoutMs
+    let lastError = null
+    while (Date.now() < deadline) {
+      if (this.proc && this.proc.exitCode !== null) {
+        throw new Error(this.lastError || `scrcpy-server-exit:${this.proc.exitCode}`)
+      }
+      let socket = null
+      try {
+        socket = await waitForPort(this.port, Math.min(2000, Math.max(200, deadline - Date.now())))
+        const reader = new SocketReader(socket)
+        await handshake(reader)
+        return { socket, reader }
+      } catch (error) {
+        lastError = error
+        try {
+          socket?.destroy()
+        } catch {
+          /* ignore */
+        }
+        if (Date.now() >= deadline) break
+        this.log(`stream 握手重试：${error.message}`)
+        await sleep(120)
+      }
+    }
+    throw lastError || new Error('scrcpy-connect-timeout')
   }
 
   _onVideo(chunk) {

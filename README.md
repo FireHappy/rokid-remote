@@ -84,8 +84,13 @@ pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
 1. `adb push vendor/scrcpy-server` → `/data/local/tmp/scrcpy-server-<ver>_<scid>`
 2. `adb forward tcp:<port> localabstract:scrcpy_<scid>`
 3. `adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server <ver> tunnel_forward=true send_frame_meta=false ... [display_id=<id>]`
-4. 第一路 socket = 视频：`1B dummy + 64B 设备名 + 4B codec + 8B 宽高`，之后是裸 H264（Annex-B）
-5. 第二路 socket = 控制：`1B dummy`，之后写 `INJECT_TOUCH_EVENT`（32 字节，大端）
+4. 先连视频 socket，收到 `1B dummy` 后**立刻再连控制 socket**：server 的
+   `DesktopConnection.open()` 会一直阻塞在 control `accept()`，两路都就绪后才在视频
+   socket 上发 `64B 设备名 + 4B codec + 8B 宽高`，之后是裸 H264（Annex-B）；
+   控制 socket 上没有 dummy，建立后写 `INJECT_TOUCH_EVENT`（32 字节，大端）
+5. `scid` 是 8 位 hex，但必须 ≤ `0x7fffffff`：server 用 `Integer.parseInt(scid, 16)`，
+   高位为 1 会直接抛 `NumberFormatException`；`adb forward` 的 TCP 监听早于设备端
+   abstract socket 就绪，因此握手失败要换连接重试（`_openStream`）
 
 服务端把字节流切成 NAL 再组装成 access unit（一帧延迟，30fps 约 33ms），
 每个 AU 前加 1 字节 key 标记后经 WebSocket 推给客户端；客户端用 WebCodecs

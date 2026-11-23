@@ -83,6 +83,11 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     assert.equal(session.state.running, true)
     assert.equal(session.state.displayId, 2, 'displayId 应进入会话状态')
 
+    // scid 必须是 int31：scrcpy server 用 Integer.parseInt(scid, 16) 解析，
+    // 8 位 hex 高位为 1 会直接抛 NumberFormatException（启动即断流）。
+    assert.match(session.scid, /^[0-9a-f]{8}$/)
+    assert.ok(parseInt(session.scid, 16) <= 0x7fffffff, 'scid 必须落在 int31 范围内')
+
     // scrcpy server 参数里出现 display_id（多屏 / 3D 屏选择）
     const shellArgs = readFileSync(argvFile, 'utf8')
       .trim()
