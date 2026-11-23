@@ -51,8 +51,8 @@ const server = net.createServer((socket) => {
   frameTimer = setInterval(() => {
     if (video.destroyed) return
     n += 1
-    // 每个"帧"后跟下一个帧的起始码，逼出 AU 收口
-    const payload = n % 3 === 0 ? Buffer.concat([sps, pps, idr]) : slice
+    // 每个"帧"后跟下一个帧的起始码，逼出 AU 收口；首帧带 SPS/PPS+IDR（真机 scrcpy 行为）
+    const payload = n === 1 || n % 3 === 0 ? Buffer.concat([sps, pps, idr]) : slice
     video.write(payload)
   }, 10)
 })

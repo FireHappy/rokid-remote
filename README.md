@@ -101,15 +101,20 @@ pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
 每个 AU 前加 1 字节 key 标记后经 WebSocket 推给客户端；客户端用 WebCodecs
 `VideoDecoder` 解码并画到 canvas，指针事件按 0..1 归一化回传，由服务端换算成帧坐标注入。
 
-**多屏 / 3D 屏**：`/orbit/state` 用 `dumpsys display` 列出所有 Display，默认取面积最大的
-（与 master `get_display_info` 取 width 最大的逻辑一致），侧栏下拉切换后新会话带
-`display_id=`；切换会停掉旧会话，WebSocket 自动带新参数重连。
+**多屏 / 3D 屏（动态选屏）**：`/orbit/state` 用 `dumpsys display` 列出所有 Display，
+默认选**眼镜屏**——`type EXTERNAL` 或 3840×1200 的那块（HDMI「Rokid Max 3」），
+其次才按面积最大兜底。眼镜屏的 display id 会随插拔/场景变化（实测 2/13/16/19）：
+hub 每 3s 用 `dumpsys display` 重新解析，连续两次指向新屏才重开会话（防抖），
+所以面板不用手填 id 也能一直跟着眼镜走。侧栏下拉可手动改，写入 config 的 displayId 优先级最高
+（但该 id 已不存在时会自动回退到动态选屏）。会话默认按 Display 原生分辨率编码（`max_size=0`），
+不再把 3840×1200 压成 1280×400。
 
 **截屏 / 录屏**（画面右下角悬浮按钮）：
 
 - 截屏：实时流下从 canvas `toBlob('image/png')` 下载；无 WebCodecs 时走 `/orbit/screenshot`；
-- 录屏：`canvas.captureStream(30)` + `MediaRecorder` 下载 WebM；勾「仅左半」时用离屏 canvas
-  裁剪左眼再录（对齐 master 录屏只写 `w//2` 的 3D 分屏处理；浏览器侧编码格式是 WebM，不是 MP4）。
+- 录屏：`canvas.captureStream(30)` + `MediaRecorder` 下载 WebM（编码是 WebM，不是 MP4）。
+- 眼镜立体屏（EXTERNAL / 3840×1200）画面只画**左眼那一半**：解码后按 `w/2` 裁剪再画到 canvas，
+  所以截屏、录屏天然就是左半；触摸注入坐标也按左半折算（x/2）回设备。非立体屏仍画整屏。
 
 **离线验证**：`node --test "test/*.test.js"` 里的 session 用例用假 adb + 假 scrcpy server
 把「握手 → 帧解析 → 控制包字节」整条链路跑通，不需要真机。

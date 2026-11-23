@@ -47,12 +47,15 @@ const DEFAULT_PROPS = [
 ].join('\n')
 const DEFAULT_DISPLAY = [
   'Display Devices:',
+  '  DisplayDeviceInfo{"内置屏幕": uniqueId="local:0", 1080 x 1920, type INTERNAL}',
+  '  DisplayDeviceInfo{"HDMI 屏幕": uniqueId="local:1", 3840 x 1200, type EXTERNAL}',
+  'Logical Displays:',
   'Display 0:',
   '  mDisplayId=0',
-  '  mBaseDisplayInfo=DisplayInfo{"Built-in", real 1920 x 1080, density 320}',
+  '  mBaseDisplayInfo=DisplayInfo{"内置屏幕", real 1080 x 1920, density 320}',
   'Display 2:',
   '  mDisplayId=2',
-  '  mBaseDisplayInfo=DisplayInfo{"XR", real 2560 x 1440, density 400}',
+  '  mBaseDisplayInfo=DisplayInfo{"HDMI 屏幕", real 3840 x 1200, density 400}',
   '',
 ].join('\n')
 

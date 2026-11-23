@@ -165,7 +165,9 @@ export class ScrcpySession extends EventEmitter {
     this.adbBin = options.adbBin || process.env.ORBIT_ADB || 'adb'
     this.serverJar = options.serverJar || process.env.ORBIT_SCRCPY_SERVER || DEFAULT_SERVER_JAR
     this.serverVersion = options.serverVersion || process.env.ORBIT_SCRCPY_VERSION || '3.3.4'
-    this.maxSize = options.maxSize || 1280
+    // max_size=0 表示不缩放，按目标 Display 的原生分辨率编码（眼镜屏 3840×1200）。
+    // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
+    this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0
     this.bitRate = options.bitRate || 4_000_000
     this.maxFps = options.maxFps || 30
     // 多屏 / 3D 分屏：scrcpy server 3.x 的 display_id 参数（与 master scrcpy_model 对齐）

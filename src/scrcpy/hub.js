@@ -7,6 +7,10 @@
 import { ScrcpySession } from './session.js'
 
 const IDLE_STOP_MS = 20_000
+// Display id 会动态变化（HDMI 眼镜屏插拔、应用场景切换）：定期重新解析，
+// 目标屏变了就重开会话，免得多看几秒旧屏/黑屏。
+const RECONCILE_MS = 3_000
+const DISPLAY_SWITCH_STREAK = 2
 
 export class ScrcpyHub {
   constructor(options = {}) {
@@ -14,24 +18,48 @@ export class ScrcpyHub {
     this.log = options.log || (() => {})
     this.entries = new Map()
     this.disposed = false
+    this.reconcileTimer = null
+    this.reconcileMs = Number(options.reconcileMs) || RECONCILE_MS
   }
 
   _entry(serial) {
     let entry = this.entries.get(serial)
     if (!entry) {
-      entry = { serial, session: null, clients: new Set(), pending: null, idleTimer: null }
+      entry = {
+        serial,
+        session: null,
+        clients: new Set(),
+        pending: null,
+        idleTimer: null,
+        frames: 0,
+        displayStreak: 0,
+      }
       this.entries.set(serial, entry)
     }
     return entry
   }
 
+  /** 动态解析目标 display：调用方（插件层）注入 resolveDisplayId 后生效 */
+  async _resolveDisplay(serial) {
+    if (typeof this.options.resolveDisplayId !== 'function') return undefined
+    try {
+      const id = await this.options.resolveDisplayId(serial)
+      return Number.isInteger(id) && id >= 0 ? id : undefined
+    } catch (error) {
+      this.log('[scrcpy] 解析 display 失败：' + (error instanceof Error ? error.message : String(error)))
+      return undefined
+    }
+  }
+
   /** 取得（必要时启动）某设备的会话 */
   async ensure(serial, overrides = {}) {
     const entry = this._entry(serial)
+    const explicitDisplay =
+      Number.isInteger(overrides.displayId) && overrides.displayId >= 0 ? overrides.displayId : null
     const wantedDisplay =
-      Number.isInteger(overrides.displayId) && overrides.displayId >= 0
-        ? overrides.displayId
-        : this.options.displayId
+      explicitDisplay !== null
+        ? explicitDisplay
+        : (await this._resolveDisplay(serial)) ?? this.options.displayId
     if (entry.session && entry.session.running) {
       // display_id 是连接参数：目标屏幕变了就必须重开会话，否则永远停在旧屏
       if (wantedDisplay !== undefined && wantedDisplay !== null && entry.session.displayId !== wantedDisplay) {
@@ -61,6 +89,7 @@ export class ScrcpyHub {
 
     session.on('config', (config) => this._broadcast(entry, 'text', JSON.stringify({ type: 'config', ...config })))
     session.on('frame', ({ unit, key }) => {
+      entry.frames += 1
       const payload = Buffer.allocUnsafe(unit.length + 1)
       payload[0] = key ? 1 : 0
       unit.copy(payload, 1)
@@ -76,6 +105,7 @@ export class ScrcpyHub {
     })
 
     entry.session = session
+    entry.frames = 0
     entry.pending = session.start()
     try {
       await entry.pending
@@ -88,12 +118,67 @@ export class ScrcpyHub {
     }
   }
 
+  /** 启动 Display 跟随定时器（有会话在跑才会真的重开） */
+  _scheduleReconcile() {
+    if (this.reconcileTimer || this.disposed) return
+    this.reconcileTimer = setTimeout(() => {
+      this.reconcileTimer = null
+      this._reconcileTick()
+        .catch((error) => this.log('[scrcpy] display 跟随失败：' + (error instanceof Error ? error.message : String(error))))
+        .finally(() => this._scheduleReconcile())
+    }, this.reconcileMs)
+    if (this.reconcileTimer.unref) this.reconcileTimer.unref()
+  }
+
+  /**
+   * Display 会动态变化：每隔几秒重新解析目标屏。连续两次指向新屏才切换，
+   * 避免插拔瞬间的抖动把会话反复重开。
+   */
+  async _reconcileTick() {
+    if (this.disposed) return
+    for (const entry of this.entries.values()) {
+      if (!entry.clients.size) continue
+      const session = entry.session
+      if (!session || !session.running) {
+        entry.displayStreak = 0
+        continue
+      }
+      const wanted = await this._resolveDisplay(entry.serial)
+      if (wanted === undefined || session.displayId === wanted) {
+        entry.displayStreak = 0
+        continue
+      }
+      entry.displayStreak += 1
+      if (entry.displayStreak < DISPLAY_SWITCH_STREAK) continue
+      entry.displayStreak = 0
+      this.log(`[scrcpy] display ${session.displayId} → ${wanted}，重开会话`)
+      const previous = entry.session
+      entry.session = null
+      entry.frames = 0
+      await previous.stop().catch(() => {})
+      try {
+        await this.ensure(entry.serial, { displayId: wanted })
+      } catch (error) {
+        this.log('[scrcpy] 切换 display 失败：' + (error instanceof Error ? error.message : String(error)))
+      }
+    }
+  }
+
   /** 接入一个 WebSocket 客户端 */
   async addClient(serial, conn, overrides = {}) {
     const entry = this._entry(serial)
+    this._scheduleReconcile()
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
+    }
+    // scrcpy 只在一路流开头发 SPS/PPS + IDR：中途加入的客户端拿不到关键帧会一直黑屏。
+    // 已有流在跑且已经出过帧时重开一路，让新客户端从关键帧开始解码。
+    if (entry.session && entry.session.running && entry.frames > 0) {
+      const previous = entry.session
+      entry.session = null
+      entry.frames = 0
+      await previous.stop().catch(() => {})
     }
     entry.clients.add(conn)
 
@@ -109,7 +194,8 @@ export class ScrcpyHub {
       return session
     }
 
-    // 晚到的客户端补一份当前参数 + 关键帧请求（重开一次流最省事：等自然 IDR）
+    // 补一份当前参数；流本身已经从头重开过（见上面 addClient 开头的重开逻辑），
+    // 新客户端接下来收到的第一帧就是关键帧
     conn.text(
       JSON.stringify({
         type: 'config',

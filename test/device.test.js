@@ -7,6 +7,7 @@ import {
   parseDisplays,
   parseGetprop,
   parseSerial,
+  isGlassesDisplay,
   pickDisplayId,
 } from '../src/device.js'
 
@@ -89,8 +90,8 @@ test('parseDisplays 从 dumpsys display 提取多块 Display', () => {
     '',
   ].join('\n')
   assert.deepEqual(parseDisplays(text), [
-    { id: 0, width: 1920, height: 1080 },
-    { id: 2, width: 2560, height: 1440 },
+    { id: 0, width: 1920, height: 1080, name: 'Built-in' },
+    { id: 2, width: 2560, height: 1440, name: 'XR' },
   ])
   assert.deepEqual(parseDisplays('garbage'), [])
 })
@@ -100,15 +101,34 @@ test('parseDisplays 兼容 displayId 行与无空格 x', () => {
   assert.deepEqual(parseDisplays(text), [{ id: 1, width: 1280, height: 720 }])
 })
 
-test('pickDisplayId 配置优先，否则取面积最大', () => {
+test('pickDisplayId 配置优先（须存在），否则眼镜屏优先', () => {
   const displays = [
-    { id: 0, width: 1920, height: 1080 },
-    { id: 2, width: 2560, height: 1440 },
+    { id: 0, width: 1920, height: 1080, type: 'INTERNAL' },
+    { id: 2, width: 3840, height: 1200, type: 'EXTERNAL' },
+    { id: 13, width: 1080, height: 1920, type: 'VIRTUAL' },
   ]
   assert.equal(pickDisplayId(displays, 0), 0)
-  assert.equal(pickDisplayId(displays, 9), 2)
+  // 配置的 id 不存在（插拔后失效）时不能盲信，要动态重选
+  assert.equal(pickDisplayId(displays, 99), 2)
   assert.equal(pickDisplayId(displays), 2)
+  // 眼镜屏没出现时按面积最大兜底
+  assert.equal(pickDisplayId(displays.slice(0, 1)), 0)
   assert.equal(pickDisplayId([], 0), null)
+})
+
+test('pickDisplayId 按 3840×1200 认眼镜屏（即便没 type）', () => {
+  const displays = [
+    { id: 0, width: 1920, height: 1080 },
+    { id: 5, width: 3840, height: 1200 },
+  ]
+  assert.equal(pickDisplayId(displays), 5)
+})
+
+test('isGlassesDisplay 认 EXTERNAL 或 3840×1200', () => {
+  assert.equal(isGlassesDisplay({ type: 'EXTERNAL', width: 100, height: 100 }), true)
+  assert.equal(isGlassesDisplay({ width: 3840, height: 1200 }), true)
+  assert.equal(isGlassesDisplay({ type: 'INTERNAL', width: 1080, height: 1920 }), false)
+  assert.equal(isGlassesDisplay(null), false)
 })
 
 test('parseSerial 拆 host:port', () => {

@@ -74,14 +74,34 @@ export function parseDeviceInfo(props) {
   }
 }
 
+/** 扫一遍 `DisplayDeviceInfo{...}` 行，按 uniqueId 建元数据表（owner 只在这类行里） */
+function parseDisplayDevices(text) {
+  const byUniqueId = new Map()
+  for (const line of String(text || '').split('\n')) {
+    const head = line.match(/DisplayDeviceInfo\{["']?([^"':]*)["']?\s*:?\s*uniqueId="([^"]+)"/)
+    if (!head) continue
+    const type = line.match(/\btype\s+(INTERNAL|EXTERNAL|VIRTUAL|OVERLAY|WIFI)\b/)
+    const owner = line.match(/\bowner\s+([^\s,]+)/)
+    byUniqueId.set(head[2], {
+      name: head[1].trim(),
+      type: type ? type[1] : '',
+      owner: owner ? owner[1] : '',
+    })
+  }
+  return byUniqueId
+}
+
 /**
  * 解析 `dumpsys display`：以 "Display N"（或 displayId N）开块，块内找 real WxH。
  * 同一块内出现多次 real（base/override）时以最后一次为准。
+ * 另外补上屏名 / 类型 / uniqueId / owner / canHostTasks——选屏要靠这些字段区分眼镜屏。
  */
 export function parseDisplays(text) {
+  const source = String(text || '')
+  const devices = parseDisplayDevices(source)
   const displays = []
   let current = null
-  for (const line of String(text || '').split('\n')) {
+  for (const line of source.split('\n')) {
     const head = line.match(/\bDisplay\s+(\d+)/i) || line.match(/\bdisplayId\s+(\d+)/i)
     if (head) {
       const id = Number(head[1])
@@ -91,21 +111,62 @@ export function parseDisplays(text) {
         displays.push(current)
       }
     }
+    if (!current) continue
     const real = line.match(/\breal\s+(\d+)\s*[xX]\s*(\d+)/)
     if (real) {
-      const entry = current || (displays.length ? displays[displays.length - 1] : null)
-      if (entry) {
-        entry.width = Number(real[1])
-        entry.height = Number(real[2])
+      current.width = Number(real[1])
+      current.height = Number(real[2])
+    }
+    const name = line.match(/DisplayInfo\{"([^"]*)"/)
+    if (name) current.name = name[1]
+    const type = line.match(/\btype\s+(INTERNAL|EXTERNAL|VIRTUAL|OVERLAY|WIFI)\b/)
+    if (type) current.type = type[1]
+    const uniqueId = line.match(/\buniqueId\s*[=:]?\s*"([^"]+)"/)
+    if (uniqueId) current.uniqueId = uniqueId[1]
+    const canHostTasks = line.match(/\bcanHostTasks\s+(true|false)\b/)
+    if (canHostTasks) current.canHostTasks = canHostTasks[1] === 'true'
+    const owner = line.match(/\bowner\s+([^\s,]+)/)
+    if (owner && owner[1] !== 'null') current.owner = owner[1]
+  }
+  for (const display of displays) {
+    let meta = display.uniqueId ? devices.get(display.uniqueId) : null
+    // DisplayInfo 块本身不带 uniqueId/type，靠 DisplayDeviceInfo 的同名条目补齐
+    if (!meta && display.name) {
+      for (const item of devices.values()) {
+        if (item.name === display.name) {
+          meta = item
+          break
+        }
       }
     }
+    if (!meta) continue
+    if (!display.name && meta.name) display.name = meta.name
+    if (!display.type && meta.type) display.type = meta.type
+    if (!display.owner && meta.owner) display.owner = meta.owner
   }
   return displays.filter((item) => item.width > 0 && item.height > 0)
 }
 
+/** 眼镜屏（Station3 的 HDMI 输出，Rokid Max 3）的物理分辨率 */
+export const GLASSES_DISPLAY_SIZE = Object.freeze({ width: 3840, height: 1200 })
+
 /**
- * 选择目标 display：配置里的 displayId 优先（且必须真实存在），
- * 否则取面积最大的那一块；没有 display 信息时返回 null。
+ * 是否为眼镜画面所在的屏：外接（HDMI）屏或 3840×1200 分辨率。
+ * display id 会随插拔/场景动态变化（同一块屏可能是 2/13/19…），所以只认特征、不写死 id。
+ */
+export function isGlassesDisplay(display) {
+  if (!display) return false
+  if (display.type === 'EXTERNAL') return true
+  return (
+    Number(display.width) === GLASSES_DISPLAY_SIZE.width &&
+    Number(display.height) === GLASSES_DISPLAY_SIZE.height
+  )
+}
+
+/**
+ * 选择目标 display（动态）：配置里的 displayId 优先（且必须当前真实存在），
+ * 其次眼镜屏（HDMI / 3840×1200），最后面积最大兜底。
+ * 调用方每次都要重新算一遍——display id 不是常量。
  */
 export function pickDisplayId(displays, preferred) {
   const list = Array.isArray(displays) ? displays : []
@@ -114,11 +175,22 @@ export function pickDisplayId(displays, preferred) {
     const hit = list.find((item) => item.id === Number(preferred))
     if (hit) return hit.id
   }
-  const best = list
+  const glasses = list.filter((item) => isGlassesDisplay(item))
+  const pool = glasses.length ? glasses : list
+  const best = pool
     .slice()
     .sort((a, b) => b.width * b.height - a.width * a.height || a.id - b.id)
     .at(0)
   return best ? best.id : null
+}
+
+/**
+ * 动态解析目标 display：先拉一遍当前 Display 列表，再按 pickDisplayId 选。
+ * 返回 { displays, displayId }；取不到设备信息时 displayId 为 null。
+ */
+export async function resolveDisplayId(serial, preferred) {
+  const displays = await displayList(serial)
+  return { displays, displayId: pickDisplayId(displays, preferred) }
 }
 
 /** 归一化坐标（0..1）转像素，越界钳制 */
