@@ -666,6 +666,26 @@ window.__ModuleLoader__.load({
           key: 'orbit-command-center',
           inject: (sessionId) => ({ sessionId }),
         }, OrbitCommandPanel)))
+
+        // better-sidebar 接管右侧边栏时宿主原生 tab 槽不渲染，需注册到它的 tab 服务。
+        // 未安装 better-sidebar 时该回调永不触发，原生槽位仍生效。
+        disposers.push(ctx.inject(['betterSidebar'], (injected) => {
+          const better = injected.get('betterSidebar')
+          if (!better || typeof better.registerTab !== 'function') return () => {}
+          try {
+            const end = better.registerTab({
+              id: 'orbit-command-center',
+              title: '命令中心',
+              description: '通用命令注册表：搜索、填参、运行、实时输出',
+              single: true,
+              component: (tabProps) => {
+                const sid = tabProps && tabProps.scope && tabProps.scope.sessionId
+                return h(OrbitCommandPanel, { key: 'orbit-command-center:' + (sid || 'default') })
+              },
+            })
+            return () => { try { end() } catch { /* ignore */ } }
+          } catch { return () => {} }
+        }))
         disposers.push(ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab.title',
           key: 'orbit-command-center',
