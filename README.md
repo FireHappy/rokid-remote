@@ -17,27 +17,30 @@
 
 | 部分 | 位置 | 职责 |
 |---|---|---|
-| 服务端 | `lib/index.js` | `/orbit/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传、scrcpy 流与 WebSocket |
-| 设备层 | `src/device.js` | adb 封装（设备发现、截屏、坐标换算、输入注入） |
-| scrcpy | `src/scrcpy/` | 直接说 scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、access unit 组装、触摸注入 |
+| 服务端 | `lib/index.js` | `/orbit/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传、Display 切换、scrcpy 流与 WebSocket、10s 自动重连 |
+| 设备层 | `src/device.js` | adb 封装（设备发现、设备详情、Display 列表、配置持久化、截屏、坐标换算、输入注入） |
+| scrcpy | `src/scrcpy/` | 直接说 scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、access unit 组装、触摸注入、display_id 选择 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流，多个页签共享；无人观看 20s 后自动停 |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包 |
 | 测试桥 | `src/bridge.js` | 本机 loopback 通道，转发 `test_mode.* / viewer.* / input.* / sdk.state` |
-| 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤） |
+| 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备详情、Display 下拉、IP:端口连接、截屏/录屏 |
 
 ## 路由
 
 ```text
-GET  /orbit/state                 → { device, bridge }
+GET  /orbit/state?serial=         → { device, bridge }
+                                    device: connected / serial / ip / port / info{sn,name,model,
+                                    manufacturer,android,sdk} / size / displays[{id,width,height}] / displayId
 GET  /orbit/screenshot?serial=    → image/png（兜底通道）
 POST /orbit/tap        {x,y,normalized?,serial?}
 POST /orbit/swipe      {from,to,durationMs}
 POST /orbit/key        {keycode}
-POST /orbit/connect    {serial}
+POST /orbit/connect    {serial} 或 {host,port}   → adb connect，并写回 ~/.orbit-uxr/config.json
+POST /orbit/display    {displayId,serial?}      → 保存 displayId 并停掉该设备旧投屏会话
 POST /orbit/bridge     {tool,args}
 GET  /orbit/scrcpy                → { sessions: [...] }
 POST /orbit/scrcpy/stop           → 停会话 {serial?}
-WS   /orbit/stream?serial=&maxSize=&bitRate=&maxFps=
+WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
                                   → 下行：{type:'config'} 文本 + [1 字节 key 标记|Annex-B AU] 二进制
                                   → 上行：{type:'touch', action:'down'|'move'|'up', x, y}（0..1 归一化）
 ```
@@ -49,6 +52,7 @@ WS   /orbit/stream?serial=&maxSize=&bitRate=&maxFps=
 | 环境变量 | 作用 | 默认 |
 |---|---|---|
 | `ORBIT_SERIAL` | 目标设备 serial（如 `192.168.4.173:5555`） | 读 `~/.orbit-uxr/config.json`，再回退第一台在线设备 |
+| `ORBIT_CONFIG` | 配置文件路径（测试注入用） | `~/.orbit-uxr/config.json` |
 | `ORBIT_ADB` | adb 可执行文件 | `adb` |
 | `ORBIT_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`） | 未设置 = 桥未接入 |
 | `ORBIT_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
@@ -57,7 +61,11 @@ WS   /orbit/stream?serial=&maxSize=&bitRate=&maxFps=
 | `ORBIT_MAX_FPS` | 帧率上限 | `30` |
 | `ORBIT_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server` |
 | `ORBIT_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
-| `ORBIT_DEBUG` | 打开 scrcpy/流日志 | 关 |
+| `ORBIT_DEBUG` | 打开 scrcpy/流/重连日志 | 关 |
+
+`~/.orbit-uxr/config.json` 记录 `{ serial, host, port, displayId }`：侧栏「连接」写入
+host/port/serial，Display 下拉写入 displayId；服务端每 10s 检查一次该 TCP serial，
+掉线自动 `adb connect`（对齐 master 设备模块的重连定时器）。
 
 ## 安装（桌面 profile）
 
@@ -75,13 +83,23 @@ pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
 
 1. `adb push vendor/scrcpy-server` → `/data/local/tmp/scrcpy-server-<ver>_<scid>`
 2. `adb forward tcp:<port> localabstract:scrcpy_<scid>`
-3. `adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server <ver> tunnel_forward=true send_frame_meta=false ...`
+3. `adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server <ver> tunnel_forward=true send_frame_meta=false ... [display_id=<id>]`
 4. 第一路 socket = 视频：`1B dummy + 64B 设备名 + 4B codec + 8B 宽高`，之后是裸 H264（Annex-B）
 5. 第二路 socket = 控制：`1B dummy`，之后写 `INJECT_TOUCH_EVENT`（32 字节，大端）
 
 服务端把字节流切成 NAL 再组装成 access unit（一帧延迟，30fps 约 33ms），
 每个 AU 前加 1 字节 key 标记后经 WebSocket 推给客户端；客户端用 WebCodecs
 `VideoDecoder` 解码并画到 canvas，指针事件按 0..1 归一化回传，由服务端换算成帧坐标注入。
+
+**多屏 / 3D 屏**：`/orbit/state` 用 `dumpsys display` 列出所有 Display，默认取面积最大的
+（与 master `get_display_info` 取 width 最大的逻辑一致），侧栏下拉切换后新会话带
+`display_id=`；切换会停掉旧会话，WebSocket 自动带新参数重连。
+
+**截屏 / 录屏**（画面右下角悬浮按钮）：
+
+- 截屏：实时流下从 canvas `toBlob('image/png')` 下载；无 WebCodecs 时走 `/orbit/screenshot`；
+- 录屏：`canvas.captureStream(30)` + `MediaRecorder` 下载 WebM；勾「仅左半」时用离屏 canvas
+  裁剪左眼再录（对齐 master 录屏只写 `w//2` 的 3D 分屏处理；浏览器侧编码格式是 WebM，不是 MP4）。
 
 **离线验证**：`node --test "test/*.test.js"` 里的 session 用例用假 adb + 假 scrcpy server
 把「握手 → 帧解析 → 控制包字节」整条链路跑通，不需要真机。
@@ -120,5 +138,7 @@ sdk.state()  → { module, viewer, slam, ray, hover, selected, pointer }
 
 ## 状态
 
-- 阶段：v0.1 骨架（设备画面 + tap/swipe/key 已实现；测试桥为透传占位）
-- 待验证：`adb shell input` 注入能否驱动 UXR 的 VirtualController 链路（设备在线后第一步）
+- 阶段：v0.1 骨架 + 设备/投屏模块移植（设备详情、Display 选择、IP:端口配置与 10s 重连、
+  截屏/录屏已实现；测试桥为透传占位）
+- 待验证：`adb shell input` 注入能否驱动 UXR 的 VirtualController 链路（设备在线后第一步）；
+  真机上 `display_id` 与 `dumpsys display` 的解析结果需按机型核对

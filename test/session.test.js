@@ -48,6 +48,7 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'orbit-scrcpy-'))
   const stateFile = path.join(dir, 'state.json')
   const controlFile = path.join(dir, 'control.log')
+  const argvFile = path.join(dir, 'argv.jsonl')
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
   chmodSync(fakeAdb, 0o755)
@@ -56,6 +57,7 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     FAKE_ADB_STATE: stateFile,
     FAKE_ADB_SERVER: fakeServerScript,
     FAKE_ADB_CONTROL: controlFile,
+    FAKE_ADB_ARGV: argvFile,
   }
   for (const [key, value] of Object.entries(env)) process.env[key] = value
 
@@ -64,6 +66,7 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     serial: 'fake-serial',
     adbBin: fakeAdb,
     serverJar,
+    displayId: 2,
     log: (line) => logs.push(line),
   })
   const frames = []
@@ -78,6 +81,16 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     assert.equal(config.height, 720)
     assert.equal(config.deviceName, 'fake-device')
     assert.equal(session.state.running, true)
+    assert.equal(session.state.displayId, 2, 'displayId 应进入会话状态')
+
+    // scrcpy server 参数里出现 display_id（多屏 / 3D 屏选择）
+    const shellArgs = readFileSync(argvFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .find((line) => line.some((item) => String(item).includes('app_process')))
+    assert.ok(shellArgs, '应记录到起 server 的 adb shell 参数')
+    assert.equal(shellArgs.some((item) => String(item).includes('display_id=2')), true)
 
     await waitFor(() => frames.length >= 2 && frames.some((frame) => frame.key), 5000, 'frames')
     assert.equal(frames.length >= 2, true)

@@ -102,15 +102,19 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
   const dir = mkdtempSync(path.join(tmpdir(), 'orbit-plugin-'))
   const stateFile = path.join(dir, 'state.json')
   const controlFile = path.join(dir, 'control.log')
+  const configFile = path.join(dir, 'config.json')
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${path.join(here, 'fixtures', 'fake-adb.mjs')}" "$@"\n`)
   chmodSync(fakeAdb, 0o755)
 
   const saved = {
     ORBIT_ADB: process.env.ORBIT_ADB,
-    ORBIT_SCRCPY_LOGS: process.env.ORBIT_SCRCPY_LOGS,
+    ORBIT_CONFIG: process.env.ORBIT_CONFIG,
+    ORBIT_SERIAL: process.env.ORBIT_SERIAL,
   }
   process.env.ORBIT_ADB = fakeAdb
+  process.env.ORBIT_CONFIG = configFile
+  delete process.env.ORBIT_SERIAL
   process.env.FAKE_ADB_STATE = stateFile
   process.env.FAKE_ADB_SERVER = path.join(here, 'fixtures', 'fake-server.mjs')
   process.env.FAKE_ADB_CONTROL = controlFile
@@ -203,6 +207,39 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
     const stop = await request(port, 'POST', '/orbit/scrcpy/stop', {})
     assert.equal(stop.status, 200)
     assert.equal(stop.json.ok, true)
+
+    // 设备模块：/orbit/state 设备详情 + Display 列表
+    const stateRes = await request(port, 'GET', '/orbit/state')
+    assert.equal(stateRes.status, 200)
+    const dev = stateRes.json.device
+    assert.equal(dev.connected, true)
+    assert.equal(dev.serial, 'fake-serial')
+    assert.equal(dev.info.sn, 'FAKE123456')
+    assert.equal(dev.info.name, 'fake_device')
+    assert.equal(dev.info.model, 'Fake XR Glasses')
+    assert.equal(dev.info.manufacturer, 'FakeCorp')
+    assert.equal(dev.info.android, '13')
+    assert.equal(dev.info.sdk, '33')
+    assert.deepEqual(dev.size, { width: 1920, height: 1080 })
+    assert.equal(dev.displays.length, 2)
+    assert.equal(dev.displayId, 2, '默认取面积最大的 Display')
+
+    // 切 Display：写回 config，并让 /orbit/state 跟随
+    const displayRes = await request(port, 'POST', '/orbit/display', { displayId: 0 })
+    assert.equal(displayRes.status, 200)
+    assert.equal(displayRes.json.ok, true)
+    const state2 = await request(port, 'GET', '/orbit/state')
+    assert.equal(state2.json.device.displayId, 0)
+
+    // host:port 连接：成功后写回 config.json
+    const connectRes = await request(port, 'POST', '/orbit/connect', { host: '192.168.1.50', port: 5555 })
+    assert.equal(connectRes.status, 200)
+    assert.equal(connectRes.json.ok, true)
+    assert.equal(connectRes.json.serial, '192.168.1.50:5555')
+    const conf = JSON.parse(readFileSync(configFile, 'utf8'))
+    assert.equal(conf.serial, '192.168.1.50:5555')
+    assert.equal(conf.host, '192.168.1.50')
+    assert.equal(conf.port, 5555)
   } finally {
     if (ws) {
       try {
@@ -213,7 +250,15 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
     }
     disposeAll()
     await new Promise((resolve) => server.close(resolve))
-    for (const key of ['ORBIT_ADB', 'ORBIT_SCRCPY_LOGS', 'FAKE_ADB_STATE', 'FAKE_ADB_SERVER', 'FAKE_ADB_CONTROL']) {
+    for (const key of [
+      'ORBIT_ADB',
+      'ORBIT_CONFIG',
+      'ORBIT_SERIAL',
+      'ORBIT_SCRCPY_LOGS',
+      'FAKE_ADB_STATE',
+      'FAKE_ADB_SERVER',
+      'FAKE_ADB_CONTROL',
+    ]) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]
     }

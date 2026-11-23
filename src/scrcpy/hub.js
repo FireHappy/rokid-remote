@@ -28,8 +28,24 @@ export class ScrcpyHub {
   /** 取得（必要时启动）某设备的会话 */
   async ensure(serial, overrides = {}) {
     const entry = this._entry(serial)
-    if (entry.session && entry.session.running) return entry.session
-    if (entry.pending) return entry.pending
+    const wantedDisplay =
+      Number.isInteger(overrides.displayId) && overrides.displayId >= 0
+        ? overrides.displayId
+        : this.options.displayId
+    if (entry.session && entry.session.running) {
+      // display_id 是连接参数：目标屏幕变了就必须重开会话，否则永远停在旧屏
+      if (wantedDisplay !== undefined && wantedDisplay !== null && entry.session.displayId !== wantedDisplay) {
+        const previous = entry.session
+        entry.session = null
+        await previous.stop().catch(() => {})
+      } else {
+        return entry.session
+      }
+    }
+    if (entry.pending) {
+      await entry.pending.catch(() => {})
+      return this.ensure(serial, overrides)
+    }
 
     const session = new ScrcpySession({
       serial,
@@ -39,6 +55,7 @@ export class ScrcpyHub {
       maxSize: overrides.maxSize || this.options.maxSize,
       bitRate: overrides.bitRate || this.options.bitRate,
       maxFps: overrides.maxFps || this.options.maxFps,
+      displayId: wantedDisplay,
       log: this.log,
     })
 

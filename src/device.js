@@ -1,17 +1,32 @@
 // Orbit UXR —— 设备层（adb 封装，纯 Node，无外部依赖）
 //
-// 只做设备存在性与输入注入；UXR SDK 的测试模式通过 src/bridge.js 访问。
+// 只做设备存在性、设备信息与输入注入；UXR SDK 的测试模式通过 src/bridge.js 访问。
+//
+// 移植自 master_autotest（PySide6）的 device 模块：
+//   - 设备详情：SN / 名称 / 型号 / 厂商 / Android 版本 / SDK 版本（getprop 一次取全）
+//   - Display 列表：dumpsys display 解析，display_id 取面积最大的那一块（与 master
+//     get_display_info 的“取 width 最大”一致，可被 config 覆盖）
+//   - IP:端口：connect 成功后写 ~/.orbit-uxr/config.json，供下次解析与自动重连
+//
+// 注意：adb 可执行文件、配置路径都在调用时读环境变量，方便测试注入假 adb。
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const execFileAsync = promisify(execFile)
 
-export const ADB_BIN = process.env.ORBIT_ADB || 'adb'
-export const CONFIG_FILE = join(homedir(), '.orbit-uxr', 'config.json')
+/** adb 可执行文件（每次调用读环境变量，测试可随时替换） */
+export function adbBin() {
+  return process.env.ORBIT_ADB || 'adb'
+}
+
+/** 配置文件路径（ORBIT_CONFIG 供测试覆盖） */
+export function configPath() {
+  return process.env.ORBIT_CONFIG || join(homedir(), '.orbit-uxr', 'config.json')
+}
 
 /** 解析 `adb devices` 输出：[{ serial, state }] */
 export function parseDevices(text) {
@@ -36,6 +51,76 @@ export function parseWmSize(text) {
   return { width: Number(m[1]), height: Number(m[2]) }
 }
 
+/** 解析 `getprop` 全量输出：[key]: [value] → { key: value } */
+export function parseGetprop(text) {
+  const props = {}
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/^\s*\[([^\]]+)\]:\s*\[(.*)\]\s*$/)
+    if (m) props[m[1]] = m[2]
+  }
+  return props
+}
+
+/** getprop 字典 → 设备详情（字段与 master_autotest DeviceModel 对齐） */
+export function parseDeviceInfo(props) {
+  const p = props || {}
+  return {
+    sn: p['ro.boot.serialno'] || p['ro.serialno'] || '',
+    name: p['ro.product.name'] || '',
+    model: p['ro.product.model'] || '',
+    manufacturer: p['ro.product.manufacturer'] || '',
+    android: p['ro.build.version.release'] || '',
+    sdk: p['ro.build.version.sdk'] || '',
+  }
+}
+
+/**
+ * 解析 `dumpsys display`：以 "Display N"（或 displayId N）开块，块内找 real WxH。
+ * 同一块内出现多次 real（base/override）时以最后一次为准。
+ */
+export function parseDisplays(text) {
+  const displays = []
+  let current = null
+  for (const line of String(text || '').split('\n')) {
+    const head = line.match(/\bDisplay\s+(\d+)/i) || line.match(/\bdisplayId\s+(\d+)/i)
+    if (head) {
+      const id = Number(head[1])
+      current = displays.find((item) => item.id === id)
+      if (!current) {
+        current = { id, width: 0, height: 0 }
+        displays.push(current)
+      }
+    }
+    const real = line.match(/\breal\s+(\d+)\s*[xX]\s*(\d+)/)
+    if (real) {
+      const entry = current || (displays.length ? displays[displays.length - 1] : null)
+      if (entry) {
+        entry.width = Number(real[1])
+        entry.height = Number(real[2])
+      }
+    }
+  }
+  return displays.filter((item) => item.width > 0 && item.height > 0)
+}
+
+/**
+ * 选择目标 display：配置里的 displayId 优先（且必须真实存在），
+ * 否则取面积最大的那一块；没有 display 信息时返回 null。
+ */
+export function pickDisplayId(displays, preferred) {
+  const list = Array.isArray(displays) ? displays : []
+  if (!list.length) return null
+  if (preferred !== undefined && preferred !== null) {
+    const hit = list.find((item) => item.id === Number(preferred))
+    if (hit) return hit.id
+  }
+  const best = list
+    .slice()
+    .sort((a, b) => b.width * b.height - a.width * a.height || a.id - b.id)
+    .at(0)
+  return best ? best.id : null
+}
+
 /** 归一化坐标（0..1）转像素，越界钳制 */
 export function toPixels(point, size) {
   if (!size || !size.width || !size.height) throw new Error('size-required')
@@ -49,7 +134,7 @@ export function toPixels(point, size) {
 export async function adbRaw(args, opts = {}) {
   const { serial, buffer = false, timeout = 20000 } = opts
   const full = serial ? ['-s', serial, ...args] : args
-  const { stdout } = await execFileAsync(ADB_BIN, full, {
+  const { stdout } = await execFileAsync(adbBin(), full, {
     timeout,
     maxBuffer: 64 * 1024 * 1024,
     encoding: buffer ? 'buffer' : 'utf8',
@@ -63,32 +148,64 @@ export async function listDevices() {
   return parseDevices(out)
 }
 
-/** 解析目标设备 serial：env → 配置文件 → 第一台在线设备 */
+/** 读配置（不存在或损坏时返回 {}） */
+export async function readConfig() {
+  try {
+    const raw = await readFile(configPath(), 'utf8')
+    const conf = JSON.parse(raw)
+    return conf && typeof conf === 'object' && !Array.isArray(conf) ? conf : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 合并写配置（host/port/serial/displayId 等），返回写入后的完整配置 */
+export async function writeConfig(patch) {
+  const next = { ...(await readConfig()), ...(patch || {}) }
+  const file = configPath()
+  try {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify(next, null, 2) + '\n', 'utf8')
+  } catch {
+    /* 配置写不进去不能影响设备主流程 */
+  }
+  return next
+}
+
+/** serial（host:port）→ { ip, port } */
+export function parseSerial(serial) {
+  const text = String(serial || '')
+  const m = text.match(/^([^:]+):(\d+)$/)
+  if (!m) return { ip: '', port: null }
+  return { ip: m[1], port: Number(m[2]) }
+}
+
+/** 解析目标设备 serial：env → 配置文件 serial → 配置 host:port → 第一台在线设备 */
 export async function resolveSerial() {
   const env = process.env.ORBIT_SERIAL
   if (env) return env
 
-  try {
-    const raw = await readFile(CONFIG_FILE, 'utf8')
-    const conf = JSON.parse(raw)
-    if (conf && typeof conf.serial === 'string' && conf.serial) return conf.serial
-  } catch {
-    /* 配置文件不存在时忽略 */
-  }
+  const conf = await readConfig()
+  if (typeof conf.serial === 'string' && conf.serial) return conf.serial
+  if (conf.host && conf.port) return `${conf.host}:${conf.port}`
 
   const devices = await listDevices()
   const online = devices.find((d) => d.state === 'device') || devices[0]
   return online ? online.serial : null
 }
 
-/** TCP 设备连接（serial 形如 192.168.4.173:5555） */
+/** TCP 设备连接（serial 形如 192.168.4.173:5555）；成功后把 IP/端口写回配置 */
 export async function connect(serial) {
-  if (!serial || !serial.includes(':')) return { serial, tried: false }
+  if (!serial) return { serial, tried: false }
+  const target = String(serial)
+  if (!target.includes(':')) return { serial: target, tried: false }
   try {
-    const out = await adbRaw(['connect', serial], { timeout: 8000 })
-    return { serial, tried: true, output: String(out).trim() }
+    const out = await adbRaw(['connect', target], { timeout: 8000 })
+    const { ip, port } = parseSerial(target)
+    await writeConfig({ serial: target, host: ip, port })
+    return { serial: target, tried: true, output: String(out).trim() }
   } catch (error) {
-    return { serial, tried: true, output: error instanceof Error ? error.message : String(error) }
+    return { serial: target, tried: true, output: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -124,23 +241,60 @@ export async function keyevent(serial, keycode) {
   return { keycode }
 }
 
-/** 设备概览：连接、型号、屏幕尺寸 */
-export async function deviceState(serial) {
-  if (!serial) {
-    const devices = await listDevices()
-    return { connected: false, serial: null, devices }
+/** 设备 Display 列表（dumpsys display），取不到时返回 [] */
+export async function displayList(serial) {
+  try {
+    const out = await adbRaw(['shell', 'dumpsys', 'display'], { serial, timeout: 15000 })
+    return parseDisplays(out)
+  } catch {
+    return []
   }
-  const devices = await listDevices()
-  const online = devices.some((d) => d.serial === serial && d.state === 'device')
-  if (!online) return { connected: false, serial, devices }
+}
 
-  let model = ''
+/**
+ * 设备概览：连接状态、详情、屏幕尺寸、Display 列表与目标 displayId。
+ * options.config 可复用调用方已读到的配置（省一次文件读）；不传则自己读。
+ */
+export async function deviceState(serial, options = {}) {
+  const config = options.config || (await readConfig())
+  const devices = await listDevices()
+  const target = serial || null
+  const online = Boolean(target) && devices.some((d) => d.serial === target && d.state === 'device')
+  const { ip, port } = parseSerial(target)
+
+  const base = {
+    connected: online,
+    serial: target,
+    ip: ip || config.host || '',
+    port: port || config.port || null,
+    devices,
+  }
+  if (!online) return { ...base, info: {}, model: '', size: null, displays: [], displayId: null }
+
+  let info = parseDeviceInfo({})
+  try {
+    info = parseDeviceInfo(parseGetprop(await adbRaw(['shell', 'getprop'], { serial: target, timeout: 15000 })))
+  } catch {
+    /* 部分属性取不到不影响主流程 */
+  }
+
   let size = null
   try {
-    model = String(await adbRaw(['shell', 'getprop', 'ro.product.model'], { serial })).trim()
-  } catch { /* 型号取不到不影响 */ }
-  try {
-    size = await screenSize(serial)
-  } catch { /* 尺寸取不到不影响 */ }
-  return { connected: true, serial, model, size, devices }
+    size = await screenSize(target)
+  } catch {
+    /* 尺寸取不到不影响主流程 */
+  }
+
+  let displays = await displayList(target)
+  // 串口显示里拿不到 display 时，用 wm size 兜底成 display 0（与 master 默认 0 一致）
+  if (!displays.length && size) displays = [{ id: 0, width: size.width, height: size.height }]
+
+  return {
+    ...base,
+    info,
+    model: info.model,
+    size,
+    displays,
+    displayId: pickDisplayId(displays, config.displayId),
+  }
 }

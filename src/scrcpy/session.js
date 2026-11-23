@@ -166,6 +166,9 @@ export class ScrcpySession extends EventEmitter {
     this.maxSize = options.maxSize || 1280
     this.bitRate = options.bitRate || 4_000_000
     this.maxFps = options.maxFps || 30
+    // 多屏 / 3D 分屏：scrcpy server 3.x 的 display_id 参数（与 master scrcpy_model 对齐）
+    this.displayId =
+      Number.isInteger(options.displayId) && options.displayId >= 0 ? options.displayId : null
     this.log = options.log || (() => {})
 
     this.scid = null
@@ -198,6 +201,7 @@ export class ScrcpySession extends EventEmitter {
       deviceName: this.deviceName,
       frames: this.frames,
       bytes: this.bytes,
+      displayId: this.displayId,
       uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
       error: this.lastError || null,
     }
@@ -256,6 +260,7 @@ export class ScrcpySession extends EventEmitter {
       'cleanup=false',
       `scid=${this.scid}`,
     ]
+    if (this.displayId !== null) args.push(`display_id=${this.displayId}`)
 
     this.log(`adb shell ${args.join(' ')}`)
     this.proc = spawn(this.adbBin, ['-s', this.serial, 'shell', args.join(' ')], {
