@@ -41,6 +41,8 @@ function snapshotEnv() {
     saved[key] = process.env[key]
     delete process.env[key]
   }
+  // 隔离本机 ~/.orbit-uxr/config.json：本机若已桥接，会让「未配置」用例误判
+  process.env.ORBIT_CONFIG = path.join(tmpDir('orbit-no-config-'), 'config.json')
   return saved
 }
 

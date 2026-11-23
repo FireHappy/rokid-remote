@@ -155,7 +155,7 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 | `Q` `E` | 升降 |
 | `Shift` | 移动加速到 4.5 m/s |
 | 鼠标滚轮 | 前后推拉（z 轴，±6 m） |
-| 双击画面 | 退出接管（`camera.detach`，相机还原父级） |
+| 双击 `Space` | 控制器位姿归零（原点 + 无旋转），视角回默认 |
 
 首次按下右键会自动 `POST /orbit/bridge/connect` + `camera.attach`，位姿从原点起步。
 现阶段手测走 HTTP 路由或本机假服务：
