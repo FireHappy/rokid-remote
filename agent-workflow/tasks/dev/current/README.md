@@ -8,4 +8,3 @@
 | DEV-004 | P0 | review | lead | 修复 scrcpy 投屏连接失败（scid 溢出 + 握手顺序 + 连接竞态） |
 | DEV-005 | P0 | review | lead | 修复投屏黑屏：WebCodecs codec 字符串不合法 |
 | DEV-006 | P0 | review | lead | UXR 测试桥接入 + 侧栏测试模式面板 |
-| DEV-007 | P0 | review | lead | 修复投屏黑屏：Display 动态跟随（3840×1200 眼镜屏）+ 原生分辨率 + 中途加入无关键帧 |
