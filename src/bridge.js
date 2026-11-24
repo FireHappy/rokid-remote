@@ -14,8 +14,10 @@
 //
 // 端口来源：ROKID_REMOTE_BRIDGE_PORT（env）> ~/.rokid-remote/config.json 的 bridgePort；都没有 = 未接入。
 // 转发：connect 时执行 `adb forward tcp:<port> tcp:<remotePort>`，disconnect 时 `--remove`。
-// 未接入 / 不可达时返回结构化错误（bridge-not-configured / bridge-unreachable / bridge-timeout），
-// 由服务端路由原样透传，前端据此显示状态，不阻塞面板其它功能。
+// 未接入 / 不可达时返回结构化错误（bridge-not-configured / bridge-no-listener /
+// bridge-unreachable / bridge-timeout），由服务端路由原样透传，前端据此显示状态，不阻塞面板其它功能。
+
+import net from 'node:net'
 
 import { adbRaw, readConfig } from './device.js'
 import { openWsClient } from './ws.js'
@@ -247,6 +249,26 @@ export async function bridgeHealth(port, timeoutMs = 1200) {
   }
 }
 
+/** 快速探测本机端口是否有监听：open / refused / timeout / error。 */
+function probeTcp(host, port, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port })
+    let done = false
+    const finish = (result) => {
+      if (done) return
+      done = true
+      socket.destroy()
+      resolve(result)
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once('connect', () => finish('open'))
+    socket.once('timeout', () => finish('timeout'))
+    socket.once('error', (error) => {
+      finish(error && error.code === 'ECONNREFUSED' ? 'refused' : 'error')
+    })
+  })
+}
+
 /**
  * 调用测试桥工具（参数校验 → 未配置拦截 → WebSocket 请求 → 归一化返回）。
  * @param {string} tool
@@ -295,15 +317,32 @@ export async function callBridge(tool, args = {}, opts = {}) {
     // 连接可能已错位（超时后迟到的回包会污染后续请求），直接丢弃重连。
     dropClient(entry)
     const timeout = error instanceof Error && (error.code === 'bridge-timeout' || error.name === 'AbortError')
+    if (timeout) {
+      return { ok: false, tool, code: 'bridge-timeout', message: `桥调用超时（${timeoutMs}ms）` }
+    }
+    // 区分「设备端没监听」与「转发/网络问题」：前者=app 没跑桥，后者=adb forward 失效。
+    const probe = await probeTcp(target.host || '127.0.0.1', target.port)
+    if (probe === 'refused') {
+      return {
+        ok: false,
+        tool,
+        code: 'bridge-no-listener',
+        message: `设备端 ${target.port} 端口没有监听：目标 app 未启用 RokidRemote 桥接服务（或该版本不含该模块）`,
+      }
+    }
+    if (probe === 'timeout') {
+      return {
+        ok: false,
+        tool,
+        code: 'bridge-unreachable',
+        message: `连接 ${target.host || '127.0.0.1'}:${target.port} 超时：adb forward 可能失效`,
+      }
+    }
     return {
       ok: false,
       tool,
-      code: timeout ? 'bridge-timeout' : 'bridge-unreachable',
-      message: timeout
-        ? `桥调用超时（${timeoutMs}ms）`
-        : error instanceof Error
-          ? error.message
-          : String(error),
+      code: 'bridge-unreachable',
+      message: error instanceof Error ? error.message : String(error),
     }
   }
 }

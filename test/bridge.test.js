@@ -193,7 +193,9 @@ test('callBridge：未配置 / 不可达 / 超时', async () => {
       timeoutMs: 800,
     })
     assert.equal(unreachable.ok, false)
-    assert.equal(unreachable.code, 'bridge-unreachable')
+    // 端口拒绝连接时给出可操作信息：是 app 没起桥，不是 adb forward 坏了
+    assert.equal(unreachable.code, 'bridge-no-listener')
+    assert.match(unreachable.message, new RegExp(`设备端 ${deadPort} 端口没有监听`))
 
     const slow = await startMockBridge({ delayMs: { '*': 400 } })
     try {
