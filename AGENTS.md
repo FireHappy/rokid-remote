@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:c44571ca -->
+<!-- awf:begin v1 digest:bde248b2 -->
 # Rokid Remote
 
 DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
