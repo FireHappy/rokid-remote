@@ -1,7 +1,7 @@
 {
-  "name": "orbit-uxr",
+  "name": "rokid-remote",
   "version": "0.1.0",
-  "description": "Orbit UXR —— DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制",
+  "description": "Rokid Remote —— DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制",
   "keywords": [
     "dsh",
     "plugin",

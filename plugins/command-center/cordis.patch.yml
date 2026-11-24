@@ -1,9 +1,9 @@
-# orbit-command-center bundle patch
+# rokid-remote-command-center bundle patch
 #
 # 被 `dsh.profile.bundles` 引用：profile 启动时把本行并入插件栈，
-# 加载 lib/index.js（命令注册表 + orbit_command 工具）与 client.js
+# 加载 lib/index.js（命令注册表 + rokid_remote_command 工具）与 client.js
 # （右侧边栏「命令中心」页签）。安装时确保 bundles 里只有一个
-# orbit-command-center，避免重复注册路由与工具。
+# rokid-remote-command-center，避免重复注册路由与工具。
 - insert:
-    - id: orbit-command-center
-      name: 'orbit-command-center'
+    - id: rokid-remote-command-center
+      name: 'rokid-remote-command-center'

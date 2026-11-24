@@ -1,9 +1,9 @@
-// Orbit UXR —— 插件路由接线测试（假 ctx + 真 http/WebSocket）
+// Rokid Remote —— 插件路由接线测试（假 ctx + 真 http/WebSocket）
 //
 // 不启动 DSH，也能验证：
 //   ctx.webServer.register / registerUpgrade 注册了什么路径
-//   /orbit/scrcpy、/orbit/scrcpy/stop 的返回
-//   /orbit/stream：握手认证 → config 文本帧 → 二进制 H264 帧 → 上行触摸 → 控制通道字节
+//   /remote/scrcpy、/remote/scrcpy/stop 的返回
+//   /remote/stream：握手认证 → config 文本帧 → 二进制 H264 帧 → 上行触摸 → 控制通道字节
 
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -98,8 +98,8 @@ function waitFor(condition, timeoutMs = 5000) {
   })
 }
 
-test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-plugin-'))
+test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-plugin-'))
   const stateFile = path.join(dir, 'state.json')
   const controlFile = path.join(dir, 'control.log')
   const configFile = path.join(dir, 'config.json')
@@ -108,13 +108,13 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
   chmodSync(fakeAdb, 0o755)
 
   const saved = {
-    ORBIT_ADB: process.env.ORBIT_ADB,
-    ORBIT_CONFIG: process.env.ORBIT_CONFIG,
-    ORBIT_SERIAL: process.env.ORBIT_SERIAL,
+    ROKID_REMOTE_ADB: process.env.ROKID_REMOTE_ADB,
+    ROKID_REMOTE_CONFIG: process.env.ROKID_REMOTE_CONFIG,
+    ROKID_REMOTE_SERIAL: process.env.ROKID_REMOTE_SERIAL,
   }
-  process.env.ORBIT_ADB = fakeAdb
-  process.env.ORBIT_CONFIG = configFile
-  delete process.env.ORBIT_SERIAL
+  process.env.ROKID_REMOTE_ADB = fakeAdb
+  process.env.ROKID_REMOTE_CONFIG = configFile
+  delete process.env.ROKID_REMOTE_SERIAL
   process.env.FAKE_ADB_STATE = stateFile
   process.env.FAKE_ADB_SERVER = path.join(here, 'fixtures', 'fake-server.mjs')
   process.env.FAKE_ADB_CONTROL = controlFile
@@ -122,9 +122,9 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
   const { ctx, routes, upgrades, disposeAll } = makeCtx()
   apply(ctx)
 
-  assert.ok(routes.has('/orbit/scrcpy'), '应注册 /orbit/scrcpy')
-  assert.ok(routes.has('/orbit/scrcpy/stop'), '应注册 /orbit/scrcpy/stop')
-  assert.ok(upgrades.has('/orbit/stream'), '应注册 /orbit/stream 升级')
+  assert.ok(routes.has('/remote/scrcpy'), '应注册 /remote/scrcpy')
+  assert.ok(routes.has('/remote/scrcpy/stop'), '应注册 /remote/scrcpy/stop')
+  assert.ok(upgrades.has('/remote/stream'), '应注册 /remote/stream 升级')
 
   const port = await freePort()
   const server = http.createServer((req, res) => {
@@ -153,14 +153,14 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
 
   let ws = null
   try {
-    const state = await request(port, 'GET', '/orbit/scrcpy')
+    const state = await request(port, 'GET', '/remote/scrcpy')
     assert.equal(state.status, 200)
     assert.equal(state.json.ok, true)
     assert.deepEqual(state.json.sessions, [])
 
     const configs = []
     const frames = []
-    ws = new WebSocket(`ws://127.0.0.1:${port}/orbit/stream?serial=fake-serial`)
+    ws = new WebSocket(`ws://127.0.0.1:${port}/remote/stream?serial=fake-serial`)
     ws.binaryType = 'arraybuffer'
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true })
@@ -199,17 +199,17 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
     assert.equal(first.readInt32BE(10), 640, '0.5 × 1280')
     assert.equal(first.readInt32BE(14), 360, '0.5 × 720')
 
-    const after = await request(port, 'GET', '/orbit/scrcpy')
+    const after = await request(port, 'GET', '/remote/scrcpy')
     assert.equal(after.json.sessions.length, 1)
     assert.equal(after.json.sessions[0].running, true)
     assert.equal(after.json.sessions[0].codec, 'h264')
 
-    const stop = await request(port, 'POST', '/orbit/scrcpy/stop', {})
+    const stop = await request(port, 'POST', '/remote/scrcpy/stop', {})
     assert.equal(stop.status, 200)
     assert.equal(stop.json.ok, true)
 
-    // 设备模块：/orbit/state 设备详情 + Display 列表
-    const stateRes = await request(port, 'GET', '/orbit/state')
+    // 设备模块：/remote/state 设备详情 + Display 列表
+    const stateRes = await request(port, 'GET', '/remote/state')
     assert.equal(stateRes.status, 200)
     const dev = stateRes.json.device
     assert.equal(dev.connected, true)
@@ -224,15 +224,15 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
     assert.equal(dev.displays.length, 2)
     assert.equal(dev.displayId, 2, '默认取面积最大的 Display')
 
-    // 切 Display：写回 config，并让 /orbit/state 跟随
-    const displayRes = await request(port, 'POST', '/orbit/display', { displayId: 0 })
+    // 切 Display：写回 config，并让 /remote/state 跟随
+    const displayRes = await request(port, 'POST', '/remote/display', { displayId: 0 })
     assert.equal(displayRes.status, 200)
     assert.equal(displayRes.json.ok, true)
-    const state2 = await request(port, 'GET', '/orbit/state')
+    const state2 = await request(port, 'GET', '/remote/state')
     assert.equal(state2.json.device.displayId, 0)
 
     // host:port 连接：成功后写回 config.json
-    const connectRes = await request(port, 'POST', '/orbit/connect', { host: '192.168.1.50', port: 5555 })
+    const connectRes = await request(port, 'POST', '/remote/connect', { host: '192.168.1.50', port: 5555 })
     assert.equal(connectRes.status, 200)
     assert.equal(connectRes.json.ok, true)
     assert.equal(connectRes.json.serial, '192.168.1.50:5555')
@@ -251,10 +251,10 @@ test('插件路由接线：REST + /orbit/stream 全链路（假 adb）', async (
     disposeAll()
     await new Promise((resolve) => server.close(resolve))
     for (const key of [
-      'ORBIT_ADB',
-      'ORBIT_CONFIG',
-      'ORBIT_SERIAL',
-      'ORBIT_SCRCPY_LOGS',
+      'ROKID_REMOTE_ADB',
+      'ROKID_REMOTE_CONFIG',
+      'ROKID_REMOTE_SERIAL',
+      'ROKID_REMOTE_SCRCPY_LOGS',
       'FAKE_ADB_STATE',
       'FAKE_ADB_SERVER',
       'FAKE_ADB_CONTROL',

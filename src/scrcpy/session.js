@@ -1,4 +1,4 @@
-// Orbit UXR —— scrcpy 会话（纯 Node，无外部依赖）
+// Rokid Remote —— scrcpy 会话（纯 Node，无外部依赖）
 //
 // 直接说 scrcpy 协议，不依赖桌面 scrcpy 客户端：
 //   1) adb push vendor/scrcpy-server → 设备
@@ -162,9 +162,9 @@ export class ScrcpySession extends EventEmitter {
   constructor(options = {}) {
     super()
     this.serial = options.serial
-    this.adbBin = options.adbBin || process.env.ORBIT_ADB || 'adb'
-    this.serverJar = options.serverJar || process.env.ORBIT_SCRCPY_SERVER || DEFAULT_SERVER_JAR
-    this.serverVersion = options.serverVersion || process.env.ORBIT_SCRCPY_VERSION || '3.3.4'
+    this.adbBin = options.adbBin || process.env.ROKID_REMOTE_ADB || 'adb'
+    this.serverJar = options.serverJar || process.env.ROKID_REMOTE_SCRCPY_SERVER || DEFAULT_SERVER_JAR
+    this.serverVersion = options.serverVersion || process.env.ROKID_REMOTE_SCRCPY_VERSION || '3.3.4'
     // max_size=0 表示不缩放，按目标 Display 的原生分辨率编码（眼镜屏 3840×1200）。
     // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
     this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0

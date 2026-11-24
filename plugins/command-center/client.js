@@ -1,13 +1,13 @@
-// Orbit Command Center —— 客户端（ModuleLoader chunk）
+// Rokid Remote Command Center —— 客户端（ModuleLoader chunk）
 //
 // 挂载：DSH 右侧边栏「命令中心」页签。
-//   GET  /orbit/command/state      注册表 + 运行摘要
-//   GET  /orbit/command/output?id= 运行输出增量轮询
-//   POST /orbit/command/save|delete|serial|run|stop
+//   GET  /remote/command/state      注册表 + 运行摘要
+//   GET  /remote/command/output?id= 运行输出增量轮询
+//   POST /remote/command/save|delete|serial|run|stop
 //
 // 约束：纯 h() 手写、无构建步骤、无外部依赖；颜色全部使用 DSH 主题变量。
 window.__ModuleLoader__.load({
-  id: 'orbit-command-center',
+  id: 'rokid-remote-command-center',
   factory: (require) => {
     'use strict'
     var module = { exports: {} }
@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { createElement: h, useCallback, useEffect, useMemo, useRef, useState } = React
 
-    const API = '/orbit/command'
+    const API = '/remote/command'
     const POLL_MS = 2500
     const RUN_POLL_MS = 600
     const MAX_CLIENT_LINES = 500
@@ -455,7 +455,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function OrbitCommandPanel() {
+    function RokidRemoteCommandPanel() {
       const [data, setData] = useState(null)
       const [error, setError] = useState('')
       const [query, setQuery] = useState('')
@@ -639,7 +639,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { fontSize: 10, color: C.faint, lineHeight: '15px', borderTop: '1px solid ' + C.hairline, paddingTop: 5 } },
-          '命令保存在 ~/.orbit-command/commands.json；仅运行注册表里的命令，不做任意 shell 透传。agent 通过 orbit_command 工具使用同一份注册表。',
+          '命令保存在 ~/.rokid-remote/commands.json；仅运行注册表里的命令，不做任意 shell 透传。agent 通过 rokid_remote_command 工具使用同一份注册表。',
         ),
         editing ? h(CommandEditor, {
           initial: editing,
@@ -652,7 +652,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function OrbitCommandTabTitle() {
+    function RokidRemoteCommandTabTitle() {
       return h('span', { style: { fontWeight: 600 } }, '命令中心')
     }
 
@@ -663,9 +663,9 @@ window.__ModuleLoader__.load({
         const disposers = []
         disposers.push(ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
-          key: 'orbit-command-center',
+          key: 'rokid-remote-command-center',
           inject: (sessionId) => ({ sessionId }),
-        }, OrbitCommandPanel)))
+        }, RokidRemoteCommandPanel)))
 
         // better-sidebar 接管右侧边栏时宿主原生 tab 槽不渲染，需注册到它的 tab 服务。
         // 未安装 better-sidebar 时该回调永不触发，原生槽位仍生效。
@@ -674,13 +674,13 @@ window.__ModuleLoader__.load({
           if (!better || typeof better.registerTab !== 'function') return () => {}
           try {
             const end = better.registerTab({
-              id: 'orbit-command-center',
+              id: 'rokid-remote-command-center',
               title: '命令中心',
               description: '通用命令注册表：搜索、填参、运行、实时输出',
               single: true,
               component: (tabProps) => {
                 const sid = tabProps && tabProps.scope && tabProps.scope.sessionId
-                return h(OrbitCommandPanel, { key: 'orbit-command-center:' + (sid || 'default') })
+                return h(RokidRemoteCommandPanel, { key: 'rokid-remote-command-center:' + (sid || 'default') })
               },
             })
             return () => { try { end() } catch { /* ignore */ } }
@@ -688,9 +688,9 @@ window.__ModuleLoader__.load({
         }))
         disposers.push(ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab.title',
-          key: 'orbit-command-center',
+          key: 'rokid-remote-command-center',
           inject: (sessionId) => ({ sessionId }),
-        }, OrbitCommandTabTitle)))
+        }, RokidRemoteCommandTabTitle)))
         return () => {
           for (const dispose of disposers) {
             try { dispose() } catch { /* ignore */ }
@@ -701,7 +701,7 @@ window.__ModuleLoader__.load({
 
     exports.inject = inject
     exports.apply = apply
-    exports.OrbitCommandPanel = OrbitCommandPanel
+    exports.RokidRemoteCommandPanel = RokidRemoteCommandPanel
     exports.requestJson = requestJson
     return module.exports
   },

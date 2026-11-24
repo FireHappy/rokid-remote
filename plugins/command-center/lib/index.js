@@ -1,28 +1,28 @@
-// Orbit Command Center —— 服务端（cordis 插件）
+// Rokid Remote Command Center —— 服务端（cordis 插件）
 //
 // 通用命令注册表：开发者从右侧边栏「命令中心」页签管理并运行，agent 通过
-// orbit_command 工具运行；两端共享同一份数据、同一条执行路径（lib/core.js）。
+// rokid_remote_command 工具运行；两端共享同一份数据、同一条执行路径（lib/core.js）。
 //
 // 路由（全部走宿主连接认证围栏）：
-//   GET  /orbit/command/state            → { commands, groups, serial, running, recent }
-//   GET  /orbit/command/output?id=&from= → { run, lines, next }（轮询增量输出）
-//   POST /orbit/command/save             { command }
-//   POST /orbit/command/delete           { id }
-//   POST /orbit/command/serial           { serial }（ADB 命令自动 -s serial）
-//   POST /orbit/command/run              { id, params }
-//   POST /orbit/command/stop             { runId }
+//   GET  /remote/command/state            → { commands, groups, serial, running, recent }
+//   GET  /remote/command/output?id=&from= → { run, lines, next }（轮询增量输出）
+//   POST /remote/command/save             { command }
+//   POST /remote/command/delete           { id }
+//   POST /remote/command/serial           { serial }（ADB 命令自动 -s serial）
+//   POST /remote/command/run              { id, params }
+//   POST /remote/command/stop             { runId }
 //
-// 注册表默认落盘 ~/.orbit-command/commands.json（ORBIT_COMMAND_FILE 可覆盖）。
+// 注册表默认落盘 ~/.rokid-remote/commands.json（ROKID_REMOTE_COMMAND_FILE 可覆盖）。
 // 命令来自种子（master_autotest 的 ADB/CMD 33 条）或 UI/工具写入；不做任意
 // shell 透传，agent 只能运行注册表里已有的命令。
 
 import { CommandCenter } from './core.js'
 
-export const name = 'orbit-command-center'
+export const name = 'rokid-remote-command-center'
 
 export const inject = ['webServer', 'connection', 'tools']
 
-const PREFIX = '/orbit/command'
+const PREFIX = '/remote/command'
 
 function writeJson(res, status, payload) {
   res.statusCode = status
@@ -74,12 +74,12 @@ function tail(lines, limit = 200) {
 }
 
 /**
- * 注册 orbit_command 工具（普通 JSON-Schema 定义，不依赖 @deepseek-ai/dsh-tools）。
+ * 注册 rokid_remote_command 工具（普通 JSON-Schema 定义，不依赖 @deepseek-ai/dsh-tools）。
  * 工具只暴露注册表里的命令：list 看清单，run 跑一条，status/stop 跟进。
  */
 function makeTool(center) {
   return {
-    name: 'orbit_command',
+    name: 'rokid_remote_command',
     description:
       '通用命令注册表（ADB/CMD，含 apk 安装、抓日志、截图拉取等团队常用命令）。用 action=list 查看已注册命令与 id/参数；用 action=run + id 运行一条命令，可传 params 覆盖默认 {占位符}；ADB 命令会自动加 -s <当前设备 serial>。run 默认最多等 20 秒并返回输出，未跑完时用 action=status + run_id 继续读输出，或 action=stop 停止。只能运行注册表中已有的命令，不能执行任意 shell。',
     parameters: {
@@ -188,28 +188,28 @@ function formatRunData(run, lines, next, limit = 120, full = false) {
 
 export function apply(ctx, config = {}) {
   const debug = (line) => {
-    if (process.env.ORBIT_DEBUG) console.log('[orbit-command-center]', line)
+    if (process.env.ROKID_REMOTE_DEBUG) console.log('[rokid-remote-command-center]', line)
   }
-  const file = config.file || process.env.ORBIT_COMMAND_FILE
+  const file = config.file || process.env.ROKID_REMOTE_COMMAND_FILE
   const center = new CommandCenter({ file, log: debug })
-  if (!file && process.env.ORBIT_DEBUG) debug(`registry: ${center.list().length} commands`)
+  if (!file && process.env.ROKID_REMOTE_DEBUG) debug(`registry: ${center.list().length} commands`)
 
   ctx.effect(
     () => () => {
       center.dispose()
     },
-    'orbit-command-center: dispose runs',
+    'rokid-remote-command-center: dispose runs',
   )
 
-  // agent 侧：orbit_command 工具；注册失败（重名/旧宿主）只降级不拖垮插件
+  // agent 侧：rokid_remote_command 工具；注册失败（重名/旧宿主）只降级不拖垮插件
   ctx.effect(() => {
     try {
       return ctx.tools.register(makeTool(center))
     } catch (error) {
-      console.error('[orbit-command-center] orbit_command registration skipped:', error)
+      console.error('[rokid-remote-command-center] rokid_remote_command registration skipped:', error)
       return () => {}
     }
-  }, 'orbit-command-center: orbit_command tool')
+  }, 'rokid-remote-command-center: rokid_remote_command tool')
 
   const fence = (req) => ctx.connection.requestRejection(req) === undefined
   const forbidden = (res) => writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
@@ -238,7 +238,7 @@ export function apply(ctx, config = {}) {
     )
   }
 
-  // GET /orbit/command/state
+  // GET /remote/command/state
   route(
     'GET',
     `${PREFIX}/state`,
@@ -253,10 +253,10 @@ export function apply(ctx, config = {}) {
         file: center.file,
       })
     },
-    'orbit-command-center: state',
+    'rokid-remote-command-center: state',
   )
 
-  // GET /orbit/command/output?id=&from=
+  // GET /remote/command/output?id=&from=
   route(
     'GET',
     `${PREFIX}/output`,
@@ -268,10 +268,10 @@ export function apply(ctx, config = {}) {
       if (!data) return writeError(res, 404, 'no-run', `未找到运行记录：${id}`)
       writeJson(res, 200, { ok: true, ...data })
     },
-    'orbit-command-center: run output',
+    'rokid-remote-command-center: run output',
   )
 
-  // POST /orbit/command/save
+  // POST /remote/command/save
   route(
     'POST',
     `${PREFIX}/save`,
@@ -285,10 +285,10 @@ export function apply(ctx, config = {}) {
       const command = center.save(input)
       writeJson(res, 200, { ok: true, command })
     },
-    'orbit-command-center: save',
+    'rokid-remote-command-center: save',
   )
 
-  // POST /orbit/command/delete
+  // POST /remote/command/delete
   route(
     'POST',
     `${PREFIX}/delete`,
@@ -299,10 +299,10 @@ export function apply(ctx, config = {}) {
       if (!removed) return writeError(res, 404, 'no-command', `未找到命令：${body.id}`)
       writeJson(res, 200, { ok: true, id: body.id })
     },
-    'orbit-command-center: delete',
+    'rokid-remote-command-center: delete',
   )
 
-  // POST /orbit/command/serial
+  // POST /remote/command/serial
   route(
     'POST',
     `${PREFIX}/serial`,
@@ -310,10 +310,10 @@ export function apply(ctx, config = {}) {
       const body = await readBody(req)
       writeJson(res, 200, { ok: true, serial: center.setSerial(body.serial) })
     },
-    'orbit-command-center: serial',
+    'rokid-remote-command-center: serial',
   )
 
-  // POST /orbit/command/run
+  // POST /remote/command/run
   route(
     'POST',
     `${PREFIX}/run`,
@@ -324,10 +324,10 @@ export function apply(ctx, config = {}) {
       const run = center.start(String(body.id), params)
       writeJson(res, 200, { ok: true, run })
     },
-    'orbit-command-center: run',
+    'rokid-remote-command-center: run',
   )
 
-  // POST /orbit/command/stop
+  // POST /remote/command/stop
   route(
     'POST',
     `${PREFIX}/stop`,
@@ -337,7 +337,7 @@ export function apply(ctx, config = {}) {
       const stopped = center.stop(String(body.runId))
       writeJson(res, 200, { ok: true, stopped })
     },
-    'orbit-command-center: stop',
+    'rokid-remote-command-center: stop',
   )
 
   debug(describeRun({ name: 'ready', type: 'CMD', command: `${center.list().length} commands` }))

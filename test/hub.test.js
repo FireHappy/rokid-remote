@@ -1,4 +1,4 @@
-// Orbit UXR —— ScrcpyHub 客户端接入测试
+// Rokid Remote —— ScrcpyHub 客户端接入测试
 //
 // 关键回归：scrcpy 只在一路流开头下发 SPS/PPS + IDR。页面刷新/晚加入的客户端如果接在
 // 运行中的流上，只能收到 P 帧，解码器永远等不到关键帧 → 黑屏。hub 必须给新客户端补发
@@ -60,7 +60,7 @@ function fakeConn() {
 }
 
 test('ScrcpyHub：晚到的客户端补发缓存关键帧，且不踢断已有客户端', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-hub-'))
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-'))
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
   chmodSync(fakeAdb, 0o755)
@@ -103,7 +103,7 @@ test('ScrcpyHub：晚到的客户端补发缓存关键帧，且不踢断已有�
 
 
 test('ScrcpyHub：Display 动态变化 → 连续两次确认后重开到新屏', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-hub-dyn-'))
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-dyn-'))
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
   chmodSync(fakeAdb, 0o755)

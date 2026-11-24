@@ -1,9 +1,9 @@
-// Orbit Command Center —— 命令注册表与运行器（纯 Node，无第三方依赖）
+// Rokid Remote Command Center —— 命令注册表与运行器（纯 Node，无第三方依赖）
 //
 // 设计目标：一套「通用命令」注册表，开发者从侧栏可视化运行，agent 通过
-// orbit_command 工具运行；两边共享同一份数据与同一条执行路径。
+// rokid_remote_command 工具运行；两边共享同一份数据与同一条执行路径。
 //
-// 注册表落盘：~/.orbit-command/commands.json（ORBIT_COMMAND_FILE 可覆盖）。
+// 注册表落盘：~/.rokid-remote/commands.json（ROKID_REMOTE_COMMAND_FILE 可覆盖）。
 // 命令字段对齐 master_autotest 的 command 模块：
 //   { id, name, type: 'ADB'|'CMD', command, params: {k: v}, description, group }
 // 模板里的 {k} 在运行时用 params 替换；ADB 类型且未写 -s 时自动插入
@@ -22,7 +22,7 @@ export const MAX_LINES = 2000
 export const MAX_RUNS = 20
 
 export function defaultFile() {
-  return process.env.ORBIT_COMMAND_FILE || join(homedir(), '.orbit-command', 'commands.json')
+  return process.env.ROKID_REMOTE_COMMAND_FILE || join(homedir(), '.rokid-remote', 'commands.json')
 }
 
 export function loadSeed() {

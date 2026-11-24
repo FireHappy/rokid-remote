@@ -1,4 +1,4 @@
-// Orbit UXR —— scrcpy 控制通道消息编码
+// Rokid Remote —— scrcpy 控制通道消息编码
 //
 // 协议来源：scrcpy 3.x control messages（大端）。
 //   INJECT_TOUCH_EVENT(2) 结构：

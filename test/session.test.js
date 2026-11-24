@@ -1,4 +1,4 @@
-// Orbit UXR —— ScrcpySession 会话链路集成测试（假 adb + 假 scrcpy server）
+// Rokid Remote —— ScrcpySession 会话链路集成测试（假 adb + 假 scrcpy server）
 //
 // 没有真机时，这条用例负责回答"握手/两路 socket/帧解析/控制注入到底通不通"：
 //   adb push → adb forward → adb shell → 视频 socket 握手 → 控制 socket → 触摸包字节。
@@ -45,7 +45,7 @@ function waitFor(condition, timeoutMs = 5000, label = '') {
 test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
   assert.ok(existsSync(serverJar), 'vendor/scrcpy-server 应该随仓库提供')
 
-  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-scrcpy-'))
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-scrcpy-'))
   const stateFile = path.join(dir, 'state.json')
   const controlFile = path.join(dir, 'control.log')
   const argvFile = path.join(dir, 'argv.jsonl')

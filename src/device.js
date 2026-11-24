@@ -1,4 +1,4 @@
-// Orbit UXR —— 设备层（adb 封装，纯 Node，无外部依赖）
+// Rokid Remote —— 设备层（adb 封装，纯 Node，无外部依赖）
 //
 // 只做设备存在性、设备信息与输入注入；UXR SDK 的测试模式通过 src/bridge.js 访问。
 //
@@ -6,7 +6,7 @@
 //   - 设备详情：SN / 名称 / 型号 / 厂商 / Android 版本 / SDK 版本（getprop 一次取全）
 //   - Display 列表：dumpsys display 解析，display_id 取面积最大的那一块（与 master
 //     get_display_info 的“取 width 最大”一致，可被 config 覆盖）
-//   - IP:端口：connect 成功后写 ~/.orbit-uxr/config.json，供下次解析与自动重连
+//   - IP:端口：connect 成功后写 ~/.rokid-remote/config.json，供下次解析与自动重连
 //
 // 注意：adb 可执行文件、配置路径都在调用时读环境变量，方便测试注入假 adb。
 
@@ -20,12 +20,12 @@ const execFileAsync = promisify(execFile)
 
 /** adb 可执行文件（每次调用读环境变量，测试可随时替换） */
 export function adbBin() {
-  return process.env.ORBIT_ADB || 'adb'
+  return process.env.ROKID_REMOTE_ADB || 'adb'
 }
 
-/** 配置文件路径（ORBIT_CONFIG 供测试覆盖） */
+/** 配置文件路径（ROKID_REMOTE_CONFIG 供测试覆盖） */
 export function configPath() {
-  return process.env.ORBIT_CONFIG || join(homedir(), '.orbit-uxr', 'config.json')
+  return process.env.ROKID_REMOTE_CONFIG || join(homedir(), '.rokid-remote', 'config.json')
 }
 
 /** 解析 `adb devices` 输出：[{ serial, state }] */
@@ -254,7 +254,7 @@ export function parseSerial(serial) {
 
 /** 解析目标设备 serial：env → 配置文件 serial → 配置 host:port → 第一台在线设备 */
 export async function resolveSerial() {
-  const env = process.env.ORBIT_SERIAL
+  const env = process.env.ROKID_REMOTE_SERIAL
   if (env) return env
 
   const conf = await readConfig()

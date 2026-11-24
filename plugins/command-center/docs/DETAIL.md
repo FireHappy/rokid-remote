@@ -1,4 +1,4 @@
-# 命令中心（orbit-command-center）
+# 命令中心（rokid-remote-command-center）
 
 ## 它解决什么
 
@@ -8,7 +8,7 @@
 
 ## 数据结构
 
-`~/.orbit-command/commands.json`：
+`~/.rokid-remote/commands.json`：
 
 ```json
 {
@@ -39,7 +39,7 @@
 - 底部运行面板轮询增量输出，按流区分 stdout/stderr 颜色，跑完显示 exit code。
 - 新建/编辑对话框：名称、类型、分组、命令模板、参数（每行 `key=value`）、说明。
 
-## agent 工具 orbit_command
+## agent 工具 rokid_remote_command
 
 | 参数 | 说明 |
 |------|------|
@@ -50,7 +50,7 @@
 | `wait_seconds` | run 等待秒数，默认 20，0 表示立即返回 |
 | `from` | status 的输出游标（上次返回的 next） |
 
-示例：`orbit_command {action:"list"}` → `orbit_command {action:"run", id:"…", params:{apk_path:"/tmp/app.apk"}}`。
+示例：`rokid_remote_command {action:"list"}` → `rokid_remote_command {action:"run", id:"…", params:{apk_path:"/tmp/app.apk"}}`。
 
 ## 边界
 

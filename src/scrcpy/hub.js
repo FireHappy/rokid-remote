@@ -1,4 +1,4 @@
-// Orbit UXR —— scrcpy 会话中枢
+// Rokid Remote —— scrcpy 会话中枢
 //
 // 一个设备一条 ScrcpySession；多个页签/客户端共享同一条流（多播，不各开一路）。
 // 客户端连上先收一条 config 文本帧，之后是二进制帧：[1 字节 key 标记][Annex-B access unit]。

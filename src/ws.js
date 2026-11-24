@@ -1,4 +1,4 @@
-// Orbit UXR —— 极简 WebSocket 服务端（RFC 6455 子集）
+// Rokid Remote —— 极简 WebSocket 服务端（RFC 6455 子集）
 //
 // 为什么不直接用 `ws`：插件要能在仓库里独立跑测试，而 profile 里才有 `ws`。
 // 这里只实现插件需要的那部分：握手、text/binary 帧（含分片）、ping/pong、close。
@@ -203,7 +203,7 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
 export const WS_TEXT = OP_TEXT
 export const WS_BINARY = OP_BINARY
 
-// —— 客户端（插件 → SDK 内 OrbitControl 服务）——
+// —— 客户端（插件 → SDK 内 RokidRemote 服务）——
 
 /**
  * 连接一个 WS 服务端，返回 { send(text), next(timeoutMs), close() }。

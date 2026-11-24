@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 测试用假 UXR 控制服务（WebSocket）：模拟 SDK 内 OrbitControl 服务的协议，
+// 测试用假 UXR 控制服务（WebSocket）：模拟 SDK 内 RokidRemote 服务的协议，
 // 用来离线验证插件的参数校验、错误码映射、面板状态推导，不依赖真机与 Unity。
 //
 // 用法（测试内直接调用）：
@@ -115,7 +115,7 @@ export function startMockBridge(options = {}) {
         tool,
         data: JSON.stringify({
           ok: true,
-          app: 'orbit-test-bridge',
+          app: 'rokid-remote-test-bridge',
           version: '1.2.3',
           protocol,
           tools,

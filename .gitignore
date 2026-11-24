@@ -3,7 +3,7 @@ node_modules/
 npm-debug.log*
 reports/
 *.log
-.orbit-uxr/
+.rokid-remote/
 # agent-workflow（本机派发产物，不入库）
 /.dispatch/log.md
 /.dispatch/reports/

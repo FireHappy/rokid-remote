@@ -1,4 +1,4 @@
-// Orbit UXR —— H264 Annex-B 解析
+// Rokid Remote —— H264 Annex-B 解析
 //
 // scrcpy 以 send_frame_meta=false 推裸 H264（Annex-B，start code 00 00 01 分隔），
 // 而 WebCodecs 的 VideoDecoder 按 access unit 喂 EncodedVideoChunk，所以这里拆两层：

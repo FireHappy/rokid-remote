@@ -1,4 +1,4 @@
-// Orbit UXR —— 测试桥（src/bridge.js + /orbit/bridge* 路由）单元测试
+// Rokid Remote —— 测试桥（src/bridge.js + /remote/bridge* 路由）单元测试
 //
 // 覆盖：
 //   参数校验（工具白名单 / 必填 / 类型 / 未知键）
@@ -33,7 +33,7 @@ import { startMockBridge } from './fixtures/mock-bridge.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixtures = path.join(here, 'fixtures')
 
-const ENV_KEYS = ['ORBIT_ADB', 'ORBIT_CONFIG', 'ORBIT_BRIDGE_PORT', 'ORBIT_BRIDGE_REMOTE_PORT', 'ORBIT_BRIDGE_HOST']
+const ENV_KEYS = ['ROKID_REMOTE_ADB', 'ROKID_REMOTE_CONFIG', 'ROKID_REMOTE_BRIDGE_PORT', 'ROKID_REMOTE_BRIDGE_REMOTE_PORT', 'ROKID_REMOTE_BRIDGE_HOST']
 
 function snapshotEnv() {
   const saved = {}
@@ -41,8 +41,8 @@ function snapshotEnv() {
     saved[key] = process.env[key]
     delete process.env[key]
   }
-  // 隔离本机 ~/.orbit-uxr/config.json：本机若已桥接，会让「未配置」用例误判
-  process.env.ORBIT_CONFIG = path.join(tmpDir('orbit-no-config-'), 'config.json')
+  // 隔离本机 ~/.rokid-remote/config.json：本机若已桥接，会让「未配置」用例误判
+  process.env.ROKID_REMOTE_CONFIG = path.join(tmpDir('rokid-remote-no-config-'), 'config.json')
   return saved
 }
 
@@ -62,7 +62,7 @@ function installFakeAdb(dir) {
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${path.join(fixtures, 'fake-adb.mjs')}" "$@"\n`)
   chmodSync(fakeAdb, 0o755)
-  process.env.ORBIT_ADB = fakeAdb
+  process.env.ROKID_REMOTE_ADB = fakeAdb
   process.env.FAKE_ADB_STATE = path.join(dir, 'state.json')
   process.env.FAKE_ADB_FORWARDS = path.join(dir, 'forwards.json')
   process.env.FAKE_ADB_SERVER = path.join(fixtures, 'fake-server.mjs')
@@ -131,8 +131,8 @@ test('resolveBridgeTarget：env 优先于 config，端口缺省回退', async ()
       { configured: true, port: 48000, remotePort: 48000, source: 'config' },
     )
 
-    process.env.ORBIT_BRIDGE_PORT = '49000'
-    process.env.ORBIT_BRIDGE_REMOTE_PORT = '49001'
+    process.env.ROKID_REMOTE_BRIDGE_PORT = '49000'
+    process.env.ROKID_REMOTE_BRIDGE_REMOTE_PORT = '49001'
     const env = await resolveBridgeTarget({ bridgePort: 48000, bridgeRemotePort: 48002 })
     assert.equal(env.port, 49000)
     assert.equal(env.remotePort, 49001)
@@ -217,7 +217,7 @@ test('bridgeHealth：可达时带回工具表与设备信息', async () => {
   try {
     const health = await bridgeHealth(bridge.port)
     assert.equal(health.reachable, true)
-    assert.equal(health.app, 'orbit-test-bridge')
+    assert.equal(health.app, 'rokid-remote-test-bridge')
     assert.equal(health.version, '1.2.3')
     assert.equal(health.tools.length, 19)
     assert.ok(health.tools.includes('camera.attach'))
@@ -233,9 +233,9 @@ test('bridgeHealth：可达时带回工具表与设备信息', async () => {
 
 test('bridgeStatus：未配置 → 已配置未转发 → 已转发不可达 → 就绪', async () => {
   const saved = snapshotEnv()
-  const dir = tmpDir('orbit-bridge-status-')
+  const dir = tmpDir('rokid-remote-bridge-status-')
   installFakeAdb(dir)
-  process.env.ORBIT_CONFIG = path.join(dir, 'config.json')
+  process.env.ROKID_REMOTE_CONFIG = path.join(dir, 'config.json')
   const bridge = await startMockBridge()
   try {
     const unconfigured = await bridgeStatus({ config: {} })
@@ -333,17 +333,17 @@ function request(port, method, routePath, body) {
   })
 }
 
-test('/orbit/bridge：未配置 503、参数错 400、桥接后就绪并透传', async () => {
+test('/remote/bridge：未配置 503、参数错 400、桥接后就绪并透传', async () => {
   const saved = snapshotEnv()
-  const dir = tmpDir('orbit-bridge-route-')
+  const dir = tmpDir('rokid-remote-bridge-route-')
   installFakeAdb(dir)
-  process.env.ORBIT_CONFIG = path.join(dir, 'config.json')
+  process.env.ROKID_REMOTE_CONFIG = path.join(dir, 'config.json')
 
   const { ctx, routes } = makeCtx()
   apply(ctx)
-  assert.ok(routes.has('/orbit/bridge'), '应注册 /orbit/bridge')
-  assert.ok(routes.has('/orbit/bridge/connect'), '应注册 /orbit/bridge/connect')
-  assert.ok(routes.has('/orbit/bridge/disconnect'), '应注册 /orbit/bridge/disconnect')
+  assert.ok(routes.has('/remote/bridge'), '应注册 /remote/bridge')
+  assert.ok(routes.has('/remote/bridge/connect'), '应注册 /remote/bridge/connect')
+  assert.ok(routes.has('/remote/bridge/disconnect'), '应注册 /remote/bridge/disconnect')
 
   const port = await freePort()
   const server = http.createServer((req, res) => {
@@ -364,25 +364,25 @@ test('/orbit/bridge：未配置 503、参数错 400、桥接后就绪并透传',
   const bridge = await startMockBridge()
   try {
     // 未配置 → 503
-    const notConfigured = await request(port, 'POST', '/orbit/bridge', { tool: 'sdk.state' })
+    const notConfigured = await request(port, 'POST', '/remote/bridge', { tool: 'sdk.state' })
     assert.equal(notConfigured.status, 503)
     assert.equal(notConfigured.json.code, 'bridge-not-configured')
 
     // 未知工具 → 400（参数校验在未配置检查之前）
-    const unknown = await request(port, 'POST', '/orbit/bridge', { tool: 'no.such' })
+    const unknown = await request(port, 'POST', '/remote/bridge', { tool: 'no.such' })
     assert.equal(unknown.status, 400)
     assert.equal(unknown.json.code, 'bridge-bad-tool')
 
     // 缺 tool → 400
-    const missingTool = await request(port, 'POST', '/orbit/bridge', {})
+    const missingTool = await request(port, 'POST', '/remote/bridge', {})
     assert.equal(missingTool.status, 400)
 
-    // GET /orbit/state：未配置时 bridge.configured=false
-    const state0 = await request(port, 'GET', '/orbit/state')
+    // GET /remote/state：未配置时 bridge.configured=false
+    const state0 = await request(port, 'GET', '/remote/state')
     assert.equal(state0.json.bridge.configured, false)
 
     // 桥接 → adb forward + 探活
-    const connect = await request(port, 'POST', '/orbit/bridge/connect', { port: bridge.port })
+    const connect = await request(port, 'POST', '/remote/bridge/connect', { port: bridge.port })
     assert.equal(connect.status, 200)
     assert.equal(connect.json.ok, true)
     assert.equal(connect.json.forwarded, true)
@@ -390,25 +390,25 @@ test('/orbit/bridge：未配置 503、参数错 400、桥接后就绪并透传',
     assert.equal(connect.json.health.version, '1.2.3')
 
     // 状态跟随
-    const state1 = await request(port, 'GET', '/orbit/state')
+    const state1 = await request(port, 'GET', '/remote/state')
     assert.equal(state1.json.bridge.configured, true)
     assert.equal(state1.json.bridge.forwarded, true)
     assert.equal(state1.json.bridge.reachable, true)
 
     // 透传成功
-    const tool = await request(port, 'POST', '/orbit/bridge', { tool: 'test_mode.enable' })
+    const tool = await request(port, 'POST', '/remote/bridge', { tool: 'test_mode.enable' })
     assert.equal(tool.status, 200)
     assert.equal(tool.json.ok, true)
 
-    const sdk = await request(port, 'POST', '/orbit/bridge', { tool: 'sdk.state' })
+    const sdk = await request(port, 'POST', '/remote/bridge', { tool: 'sdk.state' })
     assert.equal(sdk.json.data.module, 'uxr-test-bridge')
 
     // 断开 → forward 拆除
-    const disconnect = await request(port, 'POST', '/orbit/bridge/disconnect', {})
+    const disconnect = await request(port, 'POST', '/remote/bridge/disconnect', {})
     assert.equal(disconnect.status, 200)
     assert.equal(disconnect.json.ok, true)
 
-    const state2 = await request(port, 'GET', '/orbit/state')
+    const state2 = await request(port, 'GET', '/remote/state')
     assert.equal(state2.json.bridge.forwarded, false)
     assert.equal(state2.json.bridge.reachable, false)
   } finally {

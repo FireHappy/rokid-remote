@@ -1,4 +1,4 @@
-# Orbit UXR
+# Rokid Remote
 
 面向 **DeepSeek Harness（DSH）** 的 UXR 空间交互控制台插件：一块投屏画面 + 一个可开关的 UXR 测试模式。
 
@@ -17,7 +17,7 @@
 
 | 部分 | 位置 | 职责 |
 |---|---|---|
-| 服务端 | `lib/index.js` | `/orbit/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传、Display 切换、scrcpy 流与 WebSocket、10s 自动重连 |
+| 服务端 | `lib/index.js` | `/remote/*` 路由：设备状态、截屏、tap/swipe/key、测试桥透传、Display 切换、scrcpy 流与 WebSocket、10s 自动重连 |
 | 设备层 | `src/device.js` | adb 封装（设备发现、设备详情、Display 列表、配置持久化、截屏、坐标换算、输入注入） |
 | scrcpy | `src/scrcpy/` | 直接说 scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、access unit 组装、触摸注入、display_id 选择 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流，多个页签共享；无人观看 20s 后自动停 |
@@ -28,23 +28,23 @@
 ## 路由
 
 ```text
-GET  /orbit/state?serial=         → { device, bridge }
+GET  /remote/state?serial=         → { device, bridge }
                                     device: connected / serial / ip / port / info{sn,name,model,
                                     manufacturer,android,sdk} / size / displays[{id,width,height}] / displayId
-GET  /orbit/screenshot?serial=    → image/png（兜底通道）
-POST /orbit/tap        {x,y,normalized?,serial?}
-POST /orbit/swipe      {from,to,durationMs}
-POST /orbit/key        {keycode}
-POST /orbit/connect    {serial} 或 {host,port}   → adb connect，并写回 ~/.orbit-uxr/config.json
-POST /orbit/display    {displayId,serial?}      → 保存 displayId 并停掉该设备旧投屏会话
-POST /orbit/bridge     {tool,args}          → 校验后转发测试桥；错误码 bad-tool/bad-args→400，
+GET  /remote/screenshot?serial=    → image/png（兜底通道）
+POST /remote/tap        {x,y,normalized?,serial?}
+POST /remote/swipe      {from,to,durationMs}
+POST /remote/key        {keycode}
+POST /remote/connect    {serial} 或 {host,port}   → adb connect，并写回 ~/.rokid-remote/config.json
+POST /remote/display    {displayId,serial?}      → 保存 displayId 并停掉该设备旧投屏会话
+POST /remote/bridge     {tool,args}          → 校验后转发测试桥；错误码 bad-tool/bad-args→400，
                                               not-configured→503，timeout→504，其它桥错→502
-POST /orbit/bridge/connect    {port?,remotePort?,serial?}
+POST /remote/bridge/connect    {port?,remotePort?,serial?}
                                             → 端口写回配置 + adb forward + 探活 → {forwarded,reachable,health}
-POST /orbit/bridge/disconnect {port?,serial?} → 拆除 adb forward
-GET  /orbit/scrcpy                → { sessions: [...] }
-POST /orbit/scrcpy/stop           → 停会话 {serial?}
-WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
+POST /remote/bridge/disconnect {port?,serial?} → 拆除 adb forward
+GET  /remote/scrcpy                → { sessions: [...] }
+POST /remote/scrcpy/stop           → 停会话 {serial?}
+WS   /remote/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
                                   → 下行：{type:'config'} 文本 + [1 字节 key 标记|Annex-B AU] 二进制
                                   → 上行：{type:'touch', action:'down'|'move'|'up', x, y}（0..1 归一化）
 ```
@@ -55,20 +55,20 @@ WS   /orbit/stream?serial=&displayId=&maxSize=&bitRate=&maxFps=
 
 | 环境变量 | 作用 | 默认 |
 |---|---|---|
-| `ORBIT_SERIAL` | 目标设备 serial（如 `192.168.4.173:5555`） | 读 `~/.orbit-uxr/config.json`，再回退第一台在线设备 |
-| `ORBIT_CONFIG` | 配置文件路径（测试注入用） | `~/.orbit-uxr/config.json` |
-| `ORBIT_ADB` | adb 可执行文件 | `adb` |
-| `ORBIT_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`；优先于配置） | 未设置则读 config 的 `bridgePort` |
-| `ORBIT_BRIDGE_REMOTE_PORT` | 设备侧桥端口（forward 的目标） | 与本地端口相同 |
-| `ORBIT_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
-| `ORBIT_MAX_SIZE` | scrcpy 视频长边像素上限 | `1280` |
-| `ORBIT_BIT_RATE` | 视频码率（bps） | `4000000` |
-| `ORBIT_MAX_FPS` | 帧率上限 | `30` |
-| `ORBIT_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server` |
-| `ORBIT_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
-| `ORBIT_DEBUG` | 打开 scrcpy/流/重连日志 | 关 |
+| `ROKID_REMOTE_SERIAL` | 目标设备 serial（如 `192.168.4.173:5555`） | 读 `~/.rokid-remote/config.json`，再回退第一台在线设备 |
+| `ROKID_REMOTE_CONFIG` | 配置文件路径（测试注入用） | `~/.rokid-remote/config.json` |
+| `ROKID_REMOTE_ADB` | adb 可执行文件 | `adb` |
+| `ROKID_REMOTE_BRIDGE_PORT` | UXR Test Bridge 本地端口（需 `adb forward`；优先于配置） | 未设置则读 config 的 `bridgePort` |
+| `ROKID_REMOTE_BRIDGE_REMOTE_PORT` | 设备侧桥端口（forward 的目标） | 与本地端口相同 |
+| `ROKID_REMOTE_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
+| `ROKID_REMOTE_MAX_SIZE` | scrcpy 视频长边像素上限 | `1280` |
+| `ROKID_REMOTE_BIT_RATE` | 视频码率（bps） | `4000000` |
+| `ROKID_REMOTE_MAX_FPS` | 帧率上限 | `30` |
+| `ROKID_REMOTE_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server` |
+| `ROKID_REMOTE_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
+| `ROKID_REMOTE_DEBUG` | 打开 scrcpy/流/重连日志 | 关 |
 
-`~/.orbit-uxr/config.json` 记录 `{ serial, host, port, displayId, bridgePort, bridgeRemotePort }`：侧栏「连接」写入
+`~/.rokid-remote/config.json` 记录 `{ serial, host, port, displayId, bridgePort, bridgeRemotePort }`：侧栏「连接」写入
 host/port/serial，Display 下拉写入 displayId；服务端每 10s 检查一次该 TCP serial，
 掉线自动 `adb connect`（对齐 master 设备模块的重连定时器）。
 
@@ -76,10 +76,10 @@ host/port/serial，Display 下拉写入 displayId；服务端每 10s 检查一�
 
 ```sh
 cd ~/.dsh/profiles/desktop
-pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
+pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote
 ```
 
-然后把 `orbit-uxr` 追加到 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
+然后把 `rokid-remote` 追加到 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
 未安装时也可直接 `node -e` 起本地 HTTP 冒烟测试，见 `test/`。
 
 ## 实时画面（scrcpy 协议直连）
@@ -101,7 +101,7 @@ pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr
 每个 AU 前加 1 字节 key 标记后经 WebSocket 推给客户端；客户端用 WebCodecs
 `VideoDecoder` 解码并画到 canvas，指针事件按 0..1 归一化回传，由服务端换算成帧坐标注入。
 
-**多屏 / 3D 屏（动态选屏）**：`/orbit/state` 用 `dumpsys display` 列出所有 Display，
+**多屏 / 3D 屏（动态选屏）**：`/remote/state` 用 `dumpsys display` 列出所有 Display，
 默认选**眼镜屏**——`type EXTERNAL` 或 3840×1200 的那块（HDMI「Rokid Max 3」），
 其次才按面积最大兜底。眼镜屏的 display id 会随插拔/场景变化（实测 2/13/16/19）：
 hub 每 3s 用 `dumpsys display` 重新解析，连续两次指向新屏才重开会话（防抖），
@@ -111,7 +111,7 @@ hub 每 3s 用 `dumpsys display` 重新解析，连续两次指向新屏才重�
 
 **截屏 / 录屏**（画面右下角悬浮按钮）：
 
-- 截屏：实时流下从 canvas `toBlob('image/png')` 下载；无 WebCodecs 时走 `/orbit/screenshot`；
+- 截屏：实时流下从 canvas `toBlob('image/png')` 下载；无 WebCodecs 时走 `/remote/screenshot`；
 - 录屏：`canvas.captureStream(30)` + `MediaRecorder` 下载 WebM（编码是 WebM，不是 MP4）。
 - 眼镜立体屏（EXTERNAL / 3840×1200）画面只画**左眼那一半**：解码后按 `w/2` 裁剪再画到 canvas，
   所以截屏、录屏天然就是左半；触摸注入坐标也按左半折算（x/2）回设备。非立体屏仍画整屏。
@@ -133,18 +133,18 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 
 ## UXR 控制服务（插件侧通道）
 
-协议 v2 已切到 WebSocket：服务跑在 app 内的 SDK（`rokid_uxr_sdk/Runtime/Scripts/Module/OrbitControl/`），
+协议 v2 已切到 WebSocket：服务跑在 app 内的 SDK（`rokid_uxr_sdk/Runtime/Scripts/Module/RokidRemote/`），
 插件通过 `adb forward` 建立本机→设备端口映射，再用长连接收发 JSON 文本帧。
 工具名统一为 `camera.* / viewer.* / sdk.* / test_mode.* / input.*`（`input.*` 目前返回 `input-unsupported`）。
 协议细节见 [docs/bridge-protocol.md](docs/bridge-protocol.md)，SDK 侧说明见
-`rokid_uxr_sdk/Documentation~/modules/orbit-control.md`。
+`rokid_uxr_sdk/Documentation~/modules/rokid-remote-control.md`。
 
 插件侧能力：
 
-- 端口解析（`ORBIT_BRIDGE_PORT` env > config `bridgePort`；设备侧端口可单独指定）；
-- `POST /orbit/bridge/connect|disconnect`：写配置 + `adb forward tcp:<port> tcp:<remote>` 建立/拆除 + 探活；
-- `POST /orbit/bridge {tool,args}`：白名单与参数校验后转发 WebSocket，错误码映射到 HTTP（400/502/503/504）；
-- `/orbit/state` 返回带 2.5s 缓存的 `bridge` 状态（configured / forwarded / reachable / health）。
+- 端口解析（`ROKID_REMOTE_BRIDGE_PORT` env > config `bridgePort`；设备侧端口可单独指定）；
+- `POST /remote/bridge/connect|disconnect`：写配置 + `adb forward tcp:<port> tcp:<remote>` 建立/拆除 + 探活；
+- `POST /remote/bridge {tool,args}`：白名单与参数校验后转发 WebSocket，错误码映射到 HTTP（400/502/503/504）；
+- `/remote/state` 返回带 2.5s 缓存的 `bridge` 状态（configured / forwarded / reachable / health）。
 
 面板没有测试桥 UI（2026-11-23 按产品意见整体移除）。相机控制直接叠在投屏画面上，按编辑器运行窗口的习惯操作：
 
@@ -160,7 +160,7 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 | 鼠标滚轮 | 转发给设备：抓取时调射线距离、UGUI 区域滚动（`input.scroll`） |
 | 双击 `Space` | 控制器位姿归零（原点 + 无旋转），视角回默认 |
 
-点击画面会自动 `POST /orbit/bridge/connect` + `camera.attach` + `input.activate`，位姿从原点起步；焦点离开画面即 `camera.detach` + `input.deactivate`（切回接管前的交互模块）。
+点击画面会自动 `POST /remote/bridge/connect` + `camera.attach` + `input.activate`，位姿从原点起步；焦点离开画面即 `camera.detach` + `input.deactivate`（切回接管前的交互模块）。
 现阶段手测走 HTTP 路由或本机假服务：
 
 ```sh
@@ -178,17 +178,17 @@ node --test test/bridge.test.js              # 离线回归（假 adb + WS 假�
 ## 状态
 
 - 阶段：v0.1 骨架 + 设备/投屏模块移植（设备详情、Display 动态跟随、原生分辨率投屏、
-  截屏/录屏、10s 重连）；控制通道已切 WebSocket（协议 v2），**SDK 侧 OrbitControl 服务已实现**
+  截屏/录屏、10s 重连）；控制通道已切 WebSocket（协议 v2），**SDK 侧 RokidRemote 服务已实现**
   （`camera.attach/detach/set_pose`、`sdk.health/state`），待真机联调；面板暂无控制 UI
 - 待验证：`adb shell input` 注入能否驱动 UXR 的 VirtualController 链路（设备在线后第一步）；
   真机上 `display_id` 与 `dumpsys display` 的解析结果需按机型核对
 
 ## 命令中心（独立插件）
 
-仓库内还有 `plugins/command-center/`（包名 `orbit-command-center`）：通用命令注册表，
-右侧边栏「命令中心」页签可视化搜索/填参/运行/停止/看输出，agent 通过 `orbit_command`
-工具运行同一份命令。数据落盘 `~/.orbit-command/commands.json`，首次用 ADB/CMD 32 条种子播种；
+仓库内还有 `plugins/command-center/`（包名 `rokid-remote-command-center`）：通用命令注册表，
+右侧边栏「命令中心」页签可视化搜索/填参/运行/停止/看输出，agent 通过 `rokid_remote_command`
+工具运行同一份命令。数据落盘 `~/.rokid-remote/commands.json`，首次用 ADB/CMD 32 条种子播种；
 ADB 命令自动加 `-s <serial>`，只运行注册表里的命令，不做任意 shell 透传。
 
-安装：`cd ~/.dsh/profiles/desktop && pnpm add file:/Users/chenlin/Documents/GitHub/orbit-uxr/plugins/command-center`，
-再把 `orbit-command-center` 加入 `dsh.profile.bundles` 并重启 DSH。它独立安装，不依赖主插件。
+安装：`cd ~/.dsh/profiles/desktop && pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-center`，
+再把 `rokid-remote-command-center` 加入 `dsh.profile.bundles` 并重启 DSH。它独立安装，不依赖主插件。

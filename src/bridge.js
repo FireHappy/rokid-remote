@@ -1,4 +1,4 @@
-// Orbit UXR —— UXR 测试桥（SDK 侧测试模式的本地通道）
+// Rokid Remote —— UXR 测试桥（SDK 侧测试模式的本地通道）
 //
 // 目标链路：插件 → 本机 loopback（adb forward）→ 目标 app 的 Test Bridge → UXR SDK 测试模式
 //   test_mode.enable / disable / reset
@@ -6,13 +6,13 @@
 //   input.move_delta / press / release
 //   sdk.state
 //
-// 协议（SDK 侧 OrbitControl 服务实现，见 docs/bridge-protocol.md）：
+// 协议（SDK 侧 RokidRemote 服务实现，见 docs/bridge-protocol.md）：
 //   WebSocket ws://127.0.0.1:<port>（adb forward 到设备上同一端口）
 //   请求：{"tool":"camera.set_pose","args":"{\"x\":0,\"y\":0,\"z\":-2}"}  ← args 是 JSON 字符串
 //   响应：{"ok":true,"tool":"camera.set_pose","state":"{...}"}
 //        {"ok":false,"tool":"input.press","code":"input-unsupported","message":"..."}
 //
-// 端口来源：ORBIT_BRIDGE_PORT（env）> ~/.orbit-uxr/config.json 的 bridgePort；都没有 = 未接入。
+// 端口来源：ROKID_REMOTE_BRIDGE_PORT（env）> ~/.rokid-remote/config.json 的 bridgePort；都没有 = 未接入。
 // 转发：connect 时执行 `adb forward tcp:<port> tcp:<remotePort>`，disconnect 时 `--remove`。
 // 未接入 / 不可达时返回结构化错误（bridge-not-configured / bridge-unreachable / bridge-timeout），
 // 由服务端路由原样透传，前端据此显示状态，不阻塞面板其它功能。
@@ -64,7 +64,7 @@ export function toolNames() {
 /** 桥地址（ws://host:port，端口经 adb forward 映射到设备） */
 export function bridgeBaseUrl(port, host) {
   const p = Number(port) || DEFAULT_BRIDGE_PORT
-  const h = host || process.env.ORBIT_BRIDGE_HOST || '127.0.0.1'
+  const h = host || process.env.ROKID_REMOTE_BRIDGE_HOST || '127.0.0.1'
   return `ws://${h}:${p}`
 }
 
@@ -85,16 +85,16 @@ function parseJsonField(value) {
  */
 export async function resolveBridgeTarget(conf) {
   const config = conf || (await readConfig())
-  const envPort = Number(process.env.ORBIT_BRIDGE_PORT) || 0
+  const envPort = Number(process.env.ROKID_REMOTE_BRIDGE_PORT) || 0
   const confPort = Number(config.bridgePort) || 0
   const port = envPort || confPort || 0
   const remotePort =
-    Number(process.env.ORBIT_BRIDGE_REMOTE_PORT) || Number(config.bridgeRemotePort) || port || 0
+    Number(process.env.ROKID_REMOTE_BRIDGE_REMOTE_PORT) || Number(config.bridgeRemotePort) || port || 0
   const source = envPort ? 'env' : confPort ? 'config' : null
   return {
     port: port || null,
     remotePort: remotePort || null,
-    host: process.env.ORBIT_BRIDGE_HOST || '127.0.0.1',
+    host: process.env.ROKID_REMOTE_BRIDGE_HOST || '127.0.0.1',
     source,
     configured: Boolean(port),
     serial: config.serial || null,
@@ -263,7 +263,7 @@ export async function callBridge(tool, args = {}, opts = {}) {
       ok: false,
       tool,
       code: 'bridge-not-configured',
-      message: 'UXR 控制服务未接入：先在面板填端口并点「桥接」（adb forward），或设置 ORBIT_BRIDGE_PORT',
+      message: 'UXR 控制服务未接入：先在面板填端口并点「桥接」（adb forward），或设置 ROKID_REMOTE_BRIDGE_PORT',
     }
   }
 
@@ -386,7 +386,7 @@ export async function bridgeUnforward({ port, serial }) {
 }
 
 /**
- * 汇总桥状态（供 /orbit/state 与面板使用）：
+ * 汇总桥状态（供 /remote/state 与面板使用）：
  * { configured, port, remotePort, source, forwarded, reachable, health, error }
  */
 export async function bridgeStatus(opts = {}) {

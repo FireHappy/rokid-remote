@@ -5,15 +5,15 @@
 #       这样无需 YAML 解析器也能被 awf 与任意 shell 稳定读取。
 
 version: 1
-id: orbit-uxr
-name: Orbit UXR
+id: rokid-remote
+name: Rokid Remote
 purpose: DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
-aliases: Orbit UXR
+aliases: Rokid Remote
 stack: node
 
 # role: worker 名牌（能力自述一句话，router 检索时可见；可选，不填则 find/projects 回退 name）
 # 填写示例：role: 负责生成/校验 agent 工作流脚手架，管理任务账本
-role: 维护 Orbit UXR（DSH 插件）：scrcpy 投屏、设备输入注入、UXR 测试桥与相机父级控制
+role: 维护 Rokid Remote（DSH 插件）：scrcpy 投屏、设备输入注入、UXR 测试桥与相机父级控制
 
 # 校验命令（留空表示暂未配置）
 gate: ./agent-workflow/check_workflow.sh

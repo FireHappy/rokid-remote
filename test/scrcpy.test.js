@@ -1,4 +1,4 @@
-// Orbit UXR —— scrcpy 协议层 + 极简 WebSocket 单元测试
+// Rokid Remote —— scrcpy 协议层 + 极简 WebSocket 单元测试
 //
 // 没有设备也能验的部分全在这里：H264 切分/AU 组装、codec 串、触摸消息字节布局、
 // WebSocket 握手与帧收发。真机链路（adb push/forward/socket）另见 README 的手测清单。
@@ -162,7 +162,7 @@ test('WebSocket 服务端握手 + 回显（真实 socket）', async () => {
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve))
 
   const messages = []
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/orbit/stream`)
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/remote/stream`)
   ws.binaryType = 'arraybuffer'
   const ready = new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true })

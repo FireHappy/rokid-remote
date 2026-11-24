@@ -1,14 +1,14 @@
 # UXR 控制协议（v2，WebSocket）
 
-插件与设备内 **OrbitControl 服务**（SDK 侧，`rokid_uxr_sdk/Runtime/Scripts/Module/OrbitControl/`）
+插件与设备内 **RokidRemote 服务**（SDK 侧，`rokid_uxr_sdk/Runtime/Scripts/Module/RokidRemote/`）
 之间的最小协议。服务跑在目标 app 里，只监听设备 `127.0.0.1:<port>`；插件通过 `adb forward`
 把它映射到本机 loopback，再用 WebSocket 长连接收发 JSON 文本帧。
 
 ```text
-DSH 侧栏面板 ──HTTP /orbit/bridge──▶ lib/index.js ──WebSocket──▶ 127.0.0.1:<port>
+DSH 侧栏面板 ──HTTP /remote/bridge──▶ lib/index.js ──WebSocket──▶ 127.0.0.1:<port>
                                                                   │ adb forward tcp:<port> tcp:<remote>
                                                                   ▼
-                                                      app 内 OrbitControl 服务 ──▶ UXR SDK / 相机控制器
+                                                      app 内 RokidRemote 服务 ──▶ UXR SDK / 相机控制器
 ```
 
 为什么从 v1 的 HTTP 换成 WebSocket：相机控制是 60–90Hz 的位姿小包，需要长连接与低延迟；
@@ -28,7 +28,7 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 成功：
 
 ```json
-{ "ok": true, "tool": "camera.set_pose", "state": "{\"module\":\"orbit-control\",\"attached\":true,\"x\":0,\"y\":0,\"z\":-2,\"yaw\":15,\"pitch\":0,\"roll\":0}" }
+{ "ok": true, "tool": "camera.set_pose", "state": "{\"module\":\"rokid-remote-control\",\"attached\":true,\"x\":0,\"y\":0,\"z\":-2,\"yaw\":15,\"pitch\":0,\"roll\":0}" }
 ```
 
 失败：
@@ -63,7 +63,7 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 
 ## 插件侧错误码
 
-| code | HTTP（`/orbit/bridge` 路由） | 含义 |
+| code | HTTP（`/remote/bridge` 路由） | 含义 |
 |---|---|---|
 | `bridge-bad-tool` | 400 | 工具不在白名单 |
 | `bridge-bad-args` | 400 | 参数缺失 / 类型不对 |
@@ -76,7 +76,7 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 
 ## SDK 侧实现
 
-见 `rokid_uxr_sdk/Documentation~/modules/orbit-control.md`。要点：
+见 `rokid_uxr_sdk/Documentation~/modules/rokid-remote-control.md`。要点：
 
 - 纯 C# 的 `TcpListener` + WS 握手/分帧，不依赖 AAR 里的 Java Service；
 - `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` 随 app 自动创建宿主；
@@ -86,14 +86,14 @@ HTTP 每次调用都要新建连接，且无法表达「持续驱动 TSF」的�
 
 ## 接入（真机）
 
-1. app 集成 SDK 后启动，服务自动监听 `47654`（可用 `OrbitControlService.Initialize(port)` 改）；
+1. app 集成 SDK 后启动，服务自动监听 `47654`（可用 `RokidRemoteService.Initialize(port)` 改）；
 2. 本机：`adb forward tcp:47654 tcp:47654`；
-3. 插件：`POST /orbit/bridge/connect {"port":47654}`（内部执行 forward + 探活），
-   或写 `~/.orbit-uxr/config.json` 的 `bridgePort` / `bridgeRemotePort`；
-4. 之后 `POST /orbit/bridge {"tool":"camera.attach"}` 即可接管。
+3. 插件：`POST /remote/bridge/connect {"port":47654}`（内部执行 forward + 探活），
+   或写 `~/.rokid-remote/config.json` 的 `bridgePort` / `bridgeRemotePort`；
+4. 之后 `POST /remote/bridge {"tool":"camera.attach"}` 即可接管。
 
-端口解析优先级：`ORBIT_BRIDGE_PORT`（env）> config `bridgePort` > 未配置；
-设备侧端口：`ORBIT_BRIDGE_REMOTE_PORT` > `bridgeRemotePort` > 与本地端口相同。
+端口解析优先级：`ROKID_REMOTE_BRIDGE_PORT`（env）> config `bridgePort` > 未配置；
+设备侧端口：`ROKID_REMOTE_BRIDGE_REMOTE_PORT` > `bridgeRemotePort` > 与本地端口相同。
 
 ## 手动验证
 
@@ -123,6 +123,6 @@ adb forward --remove tcp:47654
 
 ## 旧版（v1，HTTP）
 
-v1 是 HTTP 的 `GET /orbit/health` + `POST /orbit/tool`，已由 v2 取代；插件保留 `docs/bridge-protocol.md`
+v1 是 HTTP 的 `GET /remote/health` + `POST /remote/tool`，已由 v2 取代；插件保留 `docs/bridge-protocol.md`
 历史版本只为对照。若目标是只实现了 v1 的 app，会收到 `bridge-timeout` / `bridge-bad-response`，
 不会静默成功。

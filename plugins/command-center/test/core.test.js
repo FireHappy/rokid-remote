@@ -14,7 +14,7 @@ import {
 } from '../lib/core.js'
 
 function tempStore() {
-  return join(mkdtempSync(join(tmpdir(), 'orbit-cmd-')), 'commands.json')
+  return join(mkdtempSync(join(tmpdir(), 'rokid-remote-cmd-')), 'commands.json')
 }
 
 test('placeholdersOf 去重并按出现顺序', () => {

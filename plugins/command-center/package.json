@@ -1,14 +1,14 @@
 {
-  "name": "orbit-command-center",
+  "name": "rokid-remote-command-center",
   "version": "0.1.0",
-  "description": "Orbit Command Center —— DSH 插件：通用命令注册表，侧栏可视化运行 + agent 工具共用",
+  "description": "Rokid Remote Command Center —— DSH 插件：通用命令注册表，侧栏可视化运行 + agent 工具共用",
   "keywords": [
     "dsh",
     "plugin",
     "command",
     "adb",
     "shell",
-    "orbit"
+    "rokid-remote"
   ],
   "license": "MIT",
   "type": "module",
