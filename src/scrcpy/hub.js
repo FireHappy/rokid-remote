@@ -163,8 +163,16 @@ export class ScrcpyHub {
         entry.displayStreak = 0
         continue
       }
-      const wanted = await this._resolveDisplay(entry.serial)
-      if (wanted === undefined || session.displayId === wanted) {
+      const resolved = await this._resolveDisplay(entry.serial)
+      // resolveDisplayId 允许返回 id，也允许返回 { displayId, displays }；
+      // 统一取出 id 再比较，否则对象与数字永远不相等，会每 6s 重开一次会话。
+      const wanted = resolved && typeof resolved === 'object' ? resolved.displayId : resolved
+      if (wanted === undefined || wanted === null) {
+        entry.displayStreak = 0
+        continue
+      }
+      const wantedId = Number(wanted)
+      if (session.displayId !== null && session.displayId !== undefined && Number(session.displayId) === wantedId) {
         entry.displayStreak = 0
         continue
       }
@@ -177,7 +185,7 @@ export class ScrcpyHub {
       entry.frames = 0
       await previous.stop().catch(() => {})
       try {
-        await this.ensure(entry.serial, { displayId: wanted })
+        await this.ensure(entry.serial, { displayId: wantedId })
       } catch (error) {
         this.log('[scrcpy] 切换 display 失败：' + (error instanceof Error ? error.message : String(error)))
       }

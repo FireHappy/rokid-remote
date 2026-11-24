@@ -141,3 +141,44 @@ test('ScrcpyHub：Display 动态变化 → 连续两次确认后重开到新屏'
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('ScrcpyHub：resolveDisplayId 返回 { displayId, displays } 时不得误判为切屏（回归）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-dyn-obj-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const argvFile = path.join(dir, 'argv.jsonl')
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: argvFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  let wanted = { displays: [{ id: 13, width: 3840, height: 1200, type: 'EXTERNAL' }], displayId: 13 }
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar, reconcileMs: 60, resolveDisplayId: () => wanted })
+  const argvText = () => {
+    try {
+      return readFileSync(argvFile, 'utf8')
+    } catch {
+      return ''
+    }
+  }
+  try {
+    await hub.addClient('fake-serial', fakeConn())
+    await waitFor(() => argvText().includes('display_id=13'), 6000, '按对象解析结果的 displayId 13 启动')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    assert.equal(hub.entries.get('fake-serial').session.displayId, 13)
+    const restarts = argvText().split('\n').filter((line) => line.includes('display_id=13')).length
+    assert.equal(restarts, 1, '目标 display 未变化时不得重开会话（对象返回值曾被误判为切屏）')
+
+    wanted = { displays: [{ id: 19, width: 3840, height: 1200, type: 'EXTERNAL' }], displayId: 19 }
+    await waitFor(() => argvText().includes('display_id=19'), 8000, 'Display 真的变化后重开到 19')
+    assert.equal(hub.entries.get('fake-serial').session.displayId, 19)
+  } finally {
+    await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
