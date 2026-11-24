@@ -106,14 +106,6 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
   let buffered = head && head.length ? Buffer.from(head) : Buffer.alloc(0)
   let fragments = []
   let fragmentOp = 0
-  let lastPongAt = Date.now()
-  let heartbeatTimer = null
-  const stopHeartbeat = () => {
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer)
-      heartbeatTimer = null
-    }
-  }
 
   const conn = {
     get closed() {
@@ -138,7 +130,6 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
     close(code = 1000, reason = '') {
       if (closed) return
       closed = true
-      stopHeartbeat()
       try {
         const payload = Buffer.alloc(2 + Buffer.byteLength(reason))
         payload.writeUInt16BE(code, 0)
@@ -158,7 +149,6 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
   const fail = (error) => {
     if (closed) return
     closed = true
-    stopHeartbeat()
     handlers.onError && handlers.onError(error)
     socket.destroy()
     handlers.onClose && handlers.onClose()
@@ -183,10 +173,7 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
         socket.write(encodeFrame(OP_PONG, frame.payload))
         continue
       }
-      if (frame.opcode === OP_PONG) {
-        lastPongAt = Date.now()
-        continue
-      }
+      if (frame.opcode === OP_PONG) continue
 
       if (frame.opcode === OP_CONT) {
         fragments.push(frame.payload)
@@ -205,26 +192,10 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
   socket.on('data', onData)
   socket.on('error', fail)
   socket.on('close', () => {
-    stopHeartbeat()
     if (closed) return
     closed = true
     handlers.onClose && handlers.onClose()
   })
-
-  // 心跳（可选）：服务端定期 ping，浏览器自动回 pong；连续 3 个周期没有 pong 就判定
-  // 这条连接已经半死（WiFi 断链、睡眠），主动回收，避免 hub 永远挂着僵尸客户端。
-  const heartbeatMs = Number(handlers.heartbeatMs) || 0
-  if (heartbeatMs > 0) {
-    heartbeatTimer = setInterval(() => {
-      if (closed) return
-      if (Date.now() - lastPongAt > heartbeatMs * 3) {
-        fail(new Error('ws-ping-timeout'))
-        return
-      }
-      conn.ping()
-    }, heartbeatMs)
-    if (heartbeatTimer.unref) heartbeatTimer.unref()
-  }
 
   return conn
 }
