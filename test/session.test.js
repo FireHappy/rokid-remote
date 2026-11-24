@@ -103,9 +103,17 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
       '起 server 应带 i-frame-interval',
     )
 
+    // 帧自带 meta 头：server 不再需要等下一帧首 NAL 才能收口，省一个编码帧的延迟
+    assert.equal(
+      shellArgs.some((item) => String(item).includes('send_frame_meta=true')),
+      true,
+      '起 server 应带 send_frame_meta=true',
+    )
+
     await waitFor(() => frames.length >= 2 && frames.some((frame) => frame.key), 5000, 'frames')
     assert.equal(frames.length >= 2, true)
     assert.equal(frames.some((frame) => frame.key), true, '应解析出 IDR 关键帧')
+    assert.ok(session.sps && session.pps, '应收集 SPS/PPS 供晚加入客户端补发')
 
     // 触摸注入：down → move → up
     session.down({ x: 0.5, y: 0.5 })

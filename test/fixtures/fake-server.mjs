@@ -55,7 +55,11 @@ const server = net.createServer((socket) => {
     // 真机 scrcpy 只在流开头带一次 SPS/PPS，之后的关键帧不带：晚加入的客户端
     // 必须靠 hub 补发参数集才能解码（fixture 也照此回放，避免掩盖该问题）。
     const payload = n === 1 ? Buffer.concat([sps, pps, idr]) : n % 3 === 0 ? idr : slice
-    video.write(payload)
+    // send_frame_meta=true：[8B PTS][4B size][payload]
+    const meta = Buffer.alloc(12)
+    meta.writeBigUInt64BE(BigInt(Date.now()) * 1000n, 0)
+    meta.writeUInt32BE(payload.length, 8)
+    video.write(Buffer.concat([meta, payload]))
   }, 10)
 })
 

@@ -26,3 +26,9 @@ WiFi/adb 一抖就队头阻塞，触摸延迟被视频码率绑定（「有时�
 
 - 控制 WS 不加入 streamWss、也不能 `hub.removeClient`，否则会误删视频客户端引用。
 - 控制 WS 的 `conn` 在 onMessage 里使用时必须已赋值；升级是同步返回的，OK。
+
+## 追加：控制延迟根因（2026-11-24 20:0x）
+- 实测：桥单条往返 ~24ms；设备端 20 条连发 41ms（设备不慢）。
+- 根因：bridge requestOnClient 串行化 + 客户端 16ms(60Hz) 发 input.pointer → 服务速率 41/s < 60/s，队列随拖动累积（拖越久越卡、松手还漂）。
+- 修复：lib/coalesce.js createLatestSender，input.pointer/input.hover/camera.set_pose 只送最新一条（在飞时只覆盖 pending），不再排队；test/coalesce.test.js 覆盖。
+- 未验证：真机拖动体感需重启后确认；视频链路延迟仍未量（下一步 max_fps/meta）。

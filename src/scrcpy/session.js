@@ -22,11 +22,13 @@ import net from 'node:net'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
-import { H264AccessUnitParser } from './h264.js'
+import { H264AccessUnitParser, findStartCode, nalType } from './h264.js'
 import { ACTION_DOWN, ACTION_MOVE, ACTION_UP, encodeTouch, toFramePoint } from './control.js'
 
 const DEFAULT_SERVER_JAR = fileURLToPath(new URL('../../vendor/scrcpy-server', import.meta.url))
 const DUMMY = 1
+// 单个 access unit 上限：异常流（meta 头被写坏）时及时丢弃而不是无限等
+const MAX_META_UNIT = 8 * 1024 * 1024
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -169,7 +171,9 @@ export class ScrcpySession extends EventEmitter {
     // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
     this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0
     this.bitRate = options.bitRate || 4_000_000
-    this.maxFps = options.maxFps || 30
+    // 眼镜屏是 60Hz：编码器实测能稳定吐 ~57fps；默认跟屏幕刷新率对齐，
+    // 帧量化从 33ms 降到 17ms，指针拖动的"跟手"程度明显更好。
+    this.maxFps = options.maxFps || 60
     // 眼镜屏是左右眼并排的立体画面（3840×1200）。只裁左眼编码，像素减半，
     // 编码/解码延迟都显著下降，客户端也不必再自行裁半边。
     this.crop = typeof options.crop === 'string' ? options.crop : ''
@@ -192,6 +196,10 @@ export class ScrcpySession extends EventEmitter {
     this.control = null
     this.proc = null
     this.parser = new H264AccessUnitParser()
+    // send_frame_meta=true：每个视频包自带 [8B PTS][4B size]，不必等下一帧首 NAL
+    // 才能切出上一帧（省掉一个编码帧的收口延迟，30fps 时约 33ms），也顺带拿到 PTS。
+    this.frameMeta = options.frameMeta !== false
+    this.metaBuf = Buffer.alloc(0)
     this.codec = null
     // 参数集：只随第一节 IDR 下发，晚加入的客户端要靠 hub 补发
     this.sps = null
@@ -268,7 +276,7 @@ export class ScrcpySession extends EventEmitter {
       this.serverVersion,
       'log_level=info',
       'tunnel_forward=true',
-      'send_frame_meta=false',
+      `send_frame_meta=${this.frameMeta ? 'true' : 'false'}`,
       'stay_awake=true',
       'audio=false',
       'video=true',
@@ -374,6 +382,10 @@ export class ScrcpySession extends EventEmitter {
 
   _onVideo(chunk) {
     this.bytes += chunk.length
+    if (this.frameMeta) {
+      this._onMetaVideo(chunk)
+      return
+    }
     const { units, keyFlags, sps, pps } = this.parser.push(chunk)
     if (sps) this.sps = sps
     if (pps) this.pps = pps
@@ -381,6 +393,52 @@ export class ScrcpySession extends EventEmitter {
       this.frames += 1
       this.emit('frame', { unit: units[i], key: Boolean(keyFlags[i]) })
     }
+  }
+
+  /** send_frame_meta 模式：每包 = [8 字节 PTS(µs)][4 字节长度][access unit] */
+  _onMetaVideo(chunk) {
+    this.metaBuf = this.metaBuf.length ? Buffer.concat([this.metaBuf, chunk]) : chunk
+    while (this.metaBuf.length >= 12) {
+      const size = this.metaBuf.readUInt32BE(8)
+      if (!size || size > MAX_META_UNIT) {
+        this.metaBuf = Buffer.alloc(0)
+        return
+      }
+      if (this.metaBuf.length < 12 + size) return
+      const pts = Number(this.metaBuf.readBigUInt64BE(0))
+      const unit = Buffer.from(this.metaBuf.subarray(12, 12 + size))
+      this.metaBuf = this.metaBuf.subarray(12 + size)
+      this._emitUnit(unit, pts)
+    }
+  }
+
+  /** 从完整 access unit 判关键帧并收集 SPS/PPS（晚加入客户端要靠 hub 补发参数集） */
+  _emitUnit(unit, pts) {
+    let key = false
+    let hasVcl = false
+    let i = 0
+    while (i < unit.length) {
+      const at = findStartCode(unit, i)
+      if (at < 0) break
+      const next = findStartCode(unit, at + 3)
+      const end = next < 0 ? unit.length : next
+      const nal = unit.subarray(at, end)
+      const type = nalType(nal)
+      if (type === 5) {
+        key = true
+        hasVcl = true
+      } else if (type === 1) {
+        hasVcl = true
+      } else if (type === 7) this.sps = Buffer.from(nal)
+      else if (type === 8) this.pps = Buffer.from(nal)
+      if (next < 0) break
+      i = end
+    }
+    // 纯参数集包（scrcpy 的 codec config，PTS 带 0x4000… 标记）不是画面帧：
+    // 收下 SPS/PPS 即可，不计帧也不下发给客户端，免得新客户端在关键帧前空转。
+    if (!hasVcl) return
+    this.frames += 1
+    this.emit('frame', { unit, key, pts })
   }
 
   /** 注入一次触摸；point 为 0..1 归一化坐标 */
@@ -433,6 +491,7 @@ export class ScrcpySession extends EventEmitter {
       this.remoteJar = null
     }
     this.parser = new H264AccessUnitParser()
+    this.metaBuf = Buffer.alloc(0)
     this.sps = null
     this.pps = null
     await Promise.all(closes).catch(() => {})
