@@ -40,16 +40,27 @@ export class ScrcpyHub {
     return entry
   }
 
-  /** 动态解析目标 display：调用方（插件层）注入 resolveDisplayId 后生效 */
+  /**
+   * 动态解析目标 display：调用方（插件层）注入 resolveDisplayId 后生效。
+   * 返回值可以是 id（数字），也可以是 { displayId, displays }，便于按屏幕尺寸决定裁剪。
+   */
   async _resolveDisplay(serial) {
     if (typeof this.options.resolveDisplayId !== 'function') return undefined
     try {
-      const id = await this.options.resolveDisplayId(serial)
-      return Number.isInteger(id) && id >= 0 ? id : undefined
+      return await this.options.resolveDisplayId(serial)
     } catch (error) {
       this.log('[scrcpy] 解析 display 失败：' + (error instanceof Error ? error.message : String(error)))
       return undefined
     }
+  }
+
+  /** 眼镜屏（3840×1200）是左右眼并排的立体画面，默认只编码左眼，延迟随之减半 */
+  _cropFor(displayId) {
+    if (this.options.crop === '' || this.options.crop === false) return ''
+    if (typeof this.options.crop === 'string' && this.options.crop) return this.options.crop
+    const display = (this.options.displays || []).find((item) => item && item.id === displayId)
+    if (display && display.width === 3840 && display.height === 1200) return '1920:1200:0:0'
+    return ''
   }
 
   /** 取得（必要时启动）某设备的会话 */
@@ -57,10 +68,14 @@ export class ScrcpyHub {
     const entry = this._entry(serial)
     const explicitDisplay =
       Number.isInteger(overrides.displayId) && overrides.displayId >= 0 ? overrides.displayId : null
+    const resolved = explicitDisplay !== null ? null : await this._resolveDisplay(serial)
+    const resolvedId =
+      resolved && typeof resolved === 'object' ? resolved.displayId : resolved
+    if (resolved && typeof resolved === 'object' && Array.isArray(resolved.displays)) {
+      this.options.displays = resolved.displays
+    }
     const wantedDisplay =
-      explicitDisplay !== null
-        ? explicitDisplay
-        : (await this._resolveDisplay(serial)) ?? this.options.displayId
+      explicitDisplay !== null ? explicitDisplay : resolvedId ?? this.options.displayId
     if (entry.session && entry.session.running) {
       // display_id 是连接参数：目标屏幕变了就必须重开会话，否则永远停在旧屏
       if (wantedDisplay !== undefined && wantedDisplay !== null && entry.session.displayId !== wantedDisplay) {
@@ -84,6 +99,7 @@ export class ScrcpyHub {
       maxSize: overrides.maxSize || this.options.maxSize,
       bitRate: overrides.bitRate || this.options.bitRate,
       maxFps: overrides.maxFps || this.options.maxFps,
+      crop: overrides.crop || this.options.crop || this._cropFor(wantedDisplay),
       displayId: wantedDisplay,
       log: this.log,
     })
@@ -199,6 +215,7 @@ export class ScrcpyHub {
         width: session.width,
         height: session.height,
         deviceName: session.deviceName,
+        cropped: Boolean(session.crop),
         state: session.state,
       }),
     )

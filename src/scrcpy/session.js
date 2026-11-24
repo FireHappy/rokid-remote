@@ -170,6 +170,9 @@ export class ScrcpySession extends EventEmitter {
     this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0
     this.bitRate = options.bitRate || 4_000_000
     this.maxFps = options.maxFps || 30
+    // 眼镜屏是左右眼并排的立体画面（3840×1200）。只裁左眼编码，像素减半，
+    // 编码/解码延迟都显著下降，客户端也不必再自行裁半边。
+    this.crop = typeof options.crop === 'string' ? options.crop : ''
     // 多屏 / 3D 分屏：scrcpy server 3.x 的 display_id 参数（与 master scrcpy_model 对齐）
     this.displayId =
       Number.isInteger(options.displayId) && options.displayId >= 0 ? options.displayId : null
@@ -266,6 +269,7 @@ export class ScrcpySession extends EventEmitter {
       'cleanup=false',
       `scid=${this.scid}`,
     ]
+    if (this.crop) args.push(`crop=${this.crop}`)
     if (this.displayId !== null) args.push(`display_id=${this.displayId}`)
 
     this.log(`adb shell ${args.join(' ')}`)
@@ -314,6 +318,7 @@ export class ScrcpySession extends EventEmitter {
       width: this.width,
       height: this.height,
       deviceName: this.deviceName,
+      cropped: Boolean(this.crop),
     })
 
     videoReader.forward((chunk) => this._onVideo(chunk))
