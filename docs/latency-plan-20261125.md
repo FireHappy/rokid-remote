@@ -4,6 +4,43 @@
 > 结论先行：**感知延迟 ≈ 视频回环延迟，不是控制命令延迟**。控制链路其实已经很快（设备端有 latest-wins），
 > 真正拖后腿的是「面板看到画面」这一段 + 「没有本地即时反馈」。按 ROI 排序动手，预计感知延迟可从 ~110ms 降到 ~50ms。
 
+## 0. 传输改造（这次的核心，不只是调参）
+
+目标：**无线段全 UDP**，TCP/WS 只留在 localhost 回环（回环无丢包、无队头阻塞，不产生延迟）。
+
+### 0.1 三条候选
+
+| 方案 | 无线段 | 延迟预估（glass-to-glass） | 改动量 | 风险 |
+|---|---|---|---|---|
+| **A 自研 UDP 裸流** | H264 分片 over UDP | **20–45ms** | 中（native 分片 + 主机 relay） | 丢包→花屏/IDR 风暴，需帧级丢弃 + 关键帧 FEC |
+| B WebRTC 调优 | 已是 UDP/SRTP | 40–60ms | 小（参数） | 浏览器 jitter buffer / pacer 不完全可控 |
+| C WebTransport | QUIC datagram | 25–50ms | 中（自签证书 + 服务端） | 浏览器 API 覆盖、证书配置 |
+
+**选 A 为主，B 作为今天就能用的过渡，C 留作备选。**
+
+### 0.2 关键更正（昨天判断有误）
+
+surface 输入只影响**输入侧**；编码器的 **H264 输出 buffer 仍可拿到**（scrcpy 就是 surface 输入 + native 读输出）。所以「MRC/自有编码器输出 H264 旁路到 UDP」是可行的——之前说「surface 模式拿不到裸流，路线 A 不成立」是错的，特此更正。
+
+### 0.3 架构
+
+```
+设备：VirtualDisplay/MediaProjection → MediaCodec(surface 输入, KEY_LATENCY=1, no B, CBR)
+      → H264 输出 buffer → UDP 分片（frame_id, frag_idx, marker）→ 192.168.3.x:47655
+主机：UDP relay（node）→ 只保留最新完整帧 → WS(loopback) → 浏览器 WebCodecs 解码 → canvas
+控制：浏览器 → WS(loopback) → relay → UDP（小包、带 seq、双发）→ 设备 bridge → latest-wins
+```
+
+- 分片头：`magic|flags|frame_id|frag_idx|frag_cnt|len`；SPS/PPS 随 IDR 前置；关键帧可按 2x 重发。
+- 接收端策略：**只解最新完整帧**；不完整帧直接丢，连续丢则通过控制通道请求 IDR（`request-sync`）。
+- 编码参数：`KEY_LATENCY=1`、`KEY_OPERATING_RATE=60`、`KEY_MAX_B_FRAMES=0`、CBR、`i-frame-interval=1`（或按需 IDR）；1080p60 起步，必要时 720p60。
+- 控制包：≤120B，双发（同一 seq 两份，接收端去重），UDP 丢一个不影响下一帧；不需要 ACK 才能继续。
+
+### 0.4 前提与实测
+
+- 主机 `192.168.3.208`、设备 `192.168.3.102` 同网段 → UDP 直连可行（2026-11-24 夜设备不在线，明天上线先跑 spike）。
+- spike 内容：设备端 300 行 native/Java 把 H264 输出打到 UDP，主机 relay + 浏览器解码，跑通即量 glass-to-glass；一天内见结果。
+
 ## 1. 先拆成两个数，别再混着谈
 
 | 指标 | 定义 | 现状估算 |
