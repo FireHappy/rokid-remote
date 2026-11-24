@@ -179,3 +179,48 @@ test('deviceState：按字段缓存，页签轮询不会重复跑重命令', asy
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('connect：adb 输出 failed to connect 时判失败且不写配置', async () => {
+  const { chmodSync, mkdtempSync, readFileSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { connect } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-connect-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeAdbScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-adb.mjs')
+  const fakeServerScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-server.mjs')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const configFile = path.join(dir, 'config.json')
+  const before = JSON.stringify(
+    { host: '192.168.3.102', port: 5555, serial: '192.168.3.102:5555' },
+    null,
+    2,
+  ) + '\n'
+  writeFileSync(configFile, before)
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONNECT_FAIL: '1',
+    ROKID_REMOTE_ADB: fakeAdb,
+    ROKID_REMOTE_CONFIG: configFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  try {
+    const failed = await connect('192.168.3.10:5555')
+    assert.equal(failed.ok, false)
+    assert.match(failed.output, /failed to connect/)
+    assert.equal(readFileSync(configFile, 'utf8'), before, '连接失败不得改写配置')
+
+    delete process.env.FAKE_ADB_CONNECT_FAIL
+    const done = await connect('192.168.3.10:5555')
+    assert.equal(done.ok, true)
+    const conf = JSON.parse(readFileSync(configFile, 'utf8'))
+    assert.equal(conf.serial, '192.168.3.10:5555')
+    assert.equal(conf.host, '192.168.3.10')
+  } finally {
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

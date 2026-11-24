@@ -266,18 +266,34 @@ export async function resolveSerial() {
   return online ? online.serial : null
 }
 
-/** TCP 设备连接（serial 形如 192.168.4.173:5555）；成功后把 IP/端口写回配置 */
-export async function connect(serial) {
-  if (!serial) return { serial, tried: false }
+/**
+ * TCP 设备连接（serial 形如 192.168.4.173:5555）。
+ * adb connect 失败时也可能以 0 退出（例如 `failed to connect ... Operation timed out`），
+ * 所以必须看输出判断；write=false 时只探测，供调用方确认设备真的上线后再落盘。
+ */
+export async function connect(serial, options = {}) {
+  const { write = true } = options
+  if (!serial) return { serial, tried: false, ok: false }
   const target = String(serial)
-  if (!target.includes(':')) return { serial: target, tried: false }
+  if (!target.includes(':')) return { serial: target, tried: false, ok: false }
   try {
     const out = await adbRaw(['connect', target], { timeout: 8000 })
-    const { ip, port } = parseSerial(target)
-    await writeConfig({ serial: target, host: ip, port })
-    return { serial: target, tried: true, output: String(out).trim() }
+    const text = String(out || '').trim()
+    if (/failed to connect|unable to connect|cannot connect/i.test(text)) {
+      return { serial: target, tried: true, ok: false, output: text }
+    }
+    if (write) {
+      const { ip, port } = parseSerial(target)
+      await writeConfig({ serial: target, host: ip, port })
+    }
+    return { serial: target, tried: true, ok: true, output: text }
   } catch (error) {
-    return { serial: target, tried: true, output: error instanceof Error ? error.message : String(error) }
+    return {
+      serial: target,
+      tried: true,
+      ok: false,
+      output: error instanceof Error ? error.message : String(error),
+    }
   }
 }
 

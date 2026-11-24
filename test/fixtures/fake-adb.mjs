@@ -68,6 +68,10 @@ const main = () => {
   if (command === 'devices') return ok(process.env.FAKE_ADB_DEVICES || DEFAULT_DEVICES)
 
   if (command === 'connect') {
+    // 真实 adb 连接失败时也可能以 0 退出（如 Operation timed out），用来测 connect() 的输出判断
+    if (process.env.FAKE_ADB_CONNECT_FAIL) {
+      return ok(`failed to connect to '${params[0] || ''}': Operation timed out\n`)
+    }
     return ok(`connected to ${params[0] || ''}\n`)
   }
 

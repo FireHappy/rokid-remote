@@ -231,8 +231,17 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     const state2 = await request(port, 'GET', '/remote/state')
     assert.equal(state2.json.device.displayId, 0)
 
-    // host:port 连接：成功后写回 config.json
+    // host:port 连接：adb 报告 connected 且设备真的上线后，才写回 config.json
+    const prevDevices = process.env.FAKE_ADB_DEVICES
+    process.env.FAKE_ADB_DEVICES = [
+      'List of devices attached',
+      'fake-serial\tdevice',
+      '192.168.1.50:5555\tdevice',
+      '',
+    ].join('\n')
     const connectRes = await request(port, 'POST', '/remote/connect', { host: '192.168.1.50', port: 5555 })
+    if (prevDevices === undefined) delete process.env.FAKE_ADB_DEVICES
+    else process.env.FAKE_ADB_DEVICES = prevDevices
     assert.equal(connectRes.status, 200)
     assert.equal(connectRes.json.ok, true)
     assert.equal(connectRes.json.serial, '192.168.1.50:5555')
@@ -240,6 +249,16 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     assert.equal(conf.serial, '192.168.1.50:5555')
     assert.equal(conf.host, '192.168.1.50')
     assert.equal(conf.port, 5555)
+
+    // 连接失败：返回 502、错误可见，且配置保持上一次成功的设备
+    process.env.FAKE_ADB_CONNECT_FAIL = '1'
+    const badConnect = await request(port, 'POST', '/remote/connect', { host: '192.168.1.99', port: 5555 })
+    delete process.env.FAKE_ADB_CONNECT_FAIL
+    assert.equal(badConnect.status, 502)
+    assert.equal(badConnect.json.ok, false)
+    const badConf = JSON.parse(readFileSync(configFile, 'utf8'))
+    assert.equal(badConf.serial, '192.168.1.50:5555', '连接失败不得改写配置')
+    assert.equal(badConf.host, '192.168.1.50')
   } finally {
     if (ws) {
       try {
