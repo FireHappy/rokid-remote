@@ -281,6 +281,19 @@ export async function connect(serial) {
   }
 }
 
+/** 断开 TCP 设备：清掉旧的 offline transport，重连时 adb 才能重新建链 */
+export async function disconnect(serial) {
+  if (!serial) return { serial, tried: false }
+  const target = String(serial)
+  if (!target.includes(':')) return { serial: target, tried: false }
+  try {
+    const out = await adbRaw(['disconnect', target], { timeout: 5000 })
+    return { serial: target, tried: true, output: String(out).trim() }
+  } catch (error) {
+    return { serial: target, tried: true, output: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 /** 截屏 PNG Buffer */
 export async function screencap(serial) {
   return adbRaw(['exec-out', 'screencap', '-p'], { serial, buffer: true, timeout: 15000 })
@@ -324,12 +337,46 @@ export async function displayList(serial) {
 }
 
 /**
+ * 设备状态的字段级 TTL。页面每 2s 轮询一次 /remote/state，每次全量探测是 4 条 adb
+ * 命令（其中 dumpsys display 输出很大）；几个页签各自轮询就会把 WiFi adb 通道打满，
+ * 反过来挤占 scrcpy 视频流，甚至把 adb 连接挤掉线（device not found）。
+ */
+export const DEVICE_TTL = { devices: 1000, info: 60_000, size: 30_000, displays: 10_000 }
+
+/**
  * 设备概览：连接状态、详情、屏幕尺寸、Display 列表与目标 displayId。
- * options.config 可复用调用方已读到的配置（省一次文件读）；不传则自己读。
+ * options.config 可复用调用方已读到的配置（省一次文件读）；options.cache 传一个 Map
+ * 即可按 serial 复用上次探测结果；探测失败时退回上一次成功的值，避免单次抖动把页面判离线。
  */
 export async function deviceState(serial, options = {}) {
   const config = options.config || (await readConfig())
-  const devices = await listDevices()
+  const cache = options.cache || null
+  const now = typeof options.now === 'number' ? options.now : Date.now()
+  const ttl = { ...DEVICE_TTL, ...(options.ttl || {}) }
+  let slot = null
+  if (cache) {
+    slot = cache.get(serial) || {}
+    cache.set(serial, slot)
+  }
+  const valueOf = (key) => (slot && slot[key] ? slot[key].value : undefined)
+  const fresh = (key) => Boolean(slot && slot[key] && now - slot[key].at < ttl[key])
+  const remember = (key, value) => {
+    if (slot) slot[key] = { at: now, value }
+    return value
+  }
+
+  let devices = valueOf('devices')
+  let stale = false
+  if (!Array.isArray(devices) || !fresh('devices')) {
+    try {
+      devices = remember('devices', await listDevices())
+    } catch {
+      // adb 这一下没回应：沿用上次设备列表（如果有），宁可短时间当成在线也不让页面来回闪
+      if (Array.isArray(devices)) stale = true
+      else devices = []
+    }
+  }
+
   const target = serial || null
   const online = Boolean(target) && devices.some((d) => d.serial === target && d.state === 'device')
   const { ip, port } = parseSerial(target)
@@ -341,23 +388,39 @@ export async function deviceState(serial, options = {}) {
     port: port || config.port || null,
     devices,
   }
+  if (stale) base.stale = true
   if (!online) return { ...base, info: {}, model: '', size: null, displays: [], displayId: null }
 
-  let info = parseDeviceInfo({})
-  try {
-    info = parseDeviceInfo(parseGetprop(await adbRaw(['shell', 'getprop'], { serial: target, timeout: 15000 })))
-  } catch {
-    /* 部分属性取不到不影响主流程 */
+  let info = valueOf('info')
+  if (info === undefined) info = parseDeviceInfo({})
+  if (!fresh('info')) {
+    try {
+      info = parseDeviceInfo(parseGetprop(await adbRaw(['shell', 'getprop'], { serial: target, timeout: 15000 })))
+    } catch {
+      /* 部分属性取不到不影响主流程 */
+    }
+    // 失败也写入缓存：否则 adb 抖一下，每个页签每 2s 都会再撞一次 getprop
+    info = remember('info', info)
   }
 
-  let size = null
-  try {
-    size = await screenSize(target)
-  } catch {
-    /* 尺寸取不到不影响主流程 */
+  let size = valueOf('size')
+  if (size === undefined) size = null
+  if (!fresh('size')) {
+    try {
+      size = await screenSize(target)
+    } catch {
+      /* 尺寸取不到不影响主流程 */
+    }
+    size = remember('size', size ?? null)
   }
 
-  let displays = await displayList(target)
+  let displays = valueOf('displays') || []
+  if (!fresh('displays')) {
+    const next = await displayList(target)
+    // dumpsys 偶发失败时 displayList 返回 []：保留上次结果，2s 后再试，别把「离线/空屏」误报给页面
+    if (next.length) displays = remember('displays', next)
+    else if (slot) slot.displays = { at: now - ttl.displays + 2000, value: displays }
+  }
   // 串口显示里拿不到 display 时，用 wm size 兜底成 display 0（与 master 默认 0 一致）
   if (!displays.length && size) displays = [{ id: 0, width: size.width, height: size.height }]
 

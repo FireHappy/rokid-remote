@@ -135,3 +135,47 @@ test('parseSerial 拆 host:port', () => {
   assert.deepEqual(parseSerial('192.168.4.173:5555'), { ip: '192.168.4.173', port: 5555 })
   assert.deepEqual(parseSerial('fake-serial'), { ip: '', port: null })
 })
+
+test('deviceState：按字段缓存，页签轮询不会重复跑重命令', async () => {
+  const { chmodSync, mkdtempSync, readFileSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { deviceState } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-device-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeAdbScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-adb.mjs')
+  const fakeServerScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-server.mjs')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const argvFile = path.join(dir, 'argv.jsonl')
+  writeFileSync(argvFile, '')
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_ARGV: argvFile,
+    ROKID_REMOTE_ADB: fakeAdb,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  const calls = () => readFileSync(argvFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  try {
+    const cache = new Map()
+    const first = await deviceState('fake-serial', { cache })
+    assert.equal(first.connected, true)
+    const afterFirst = calls().length
+    assert.ok(afterFirst >= 4, '首次探测应包含 devices/getprop/wm size/dumpsys')
+
+    // TTL 内再查：直接吃缓存，不再调用 adb
+    await deviceState('fake-serial', { cache, now: Date.now() + 100 })
+    assert.equal(calls().length, afterFirst, 'TTL 内不应重复调用 adb')
+
+    // devices TTL 1s 过期、其它字段未过期：只补一次 `adb devices`
+    await deviceState('fake-serial', { cache, now: Date.now() + 5000 })
+    const delta = calls().slice(afterFirst)
+    assert.equal(delta.length, 1, '只有 devices 需要重查')
+    assert.deepEqual(delta[0], ['devices'])
+  } finally {
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

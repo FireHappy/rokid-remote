@@ -243,3 +243,71 @@ test('ScrcpyHub：显式 displayId 时也按屏幕尺寸裁剪，并带周期关
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('ScrcpyHub：stop(serial) 给客户端发 end 并关闭连接', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-stop-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar })
+  const conn = fakeConn()
+  try {
+    await hub.addClient('fake-serial', conn, { displayId: 2 })
+    await waitFor(() => conn.frames.length >= 1, 6000, '收到帧')
+    await hub.stop('fake-serial')
+    const ends = conn.texts.map((line) => JSON.parse(line)).filter((msg) => msg.type === 'end')
+    assert.ok(ends.length >= 1, '停止时必须通知客户端')
+    assert.equal(ends[0].reason, 'stopped')
+    assert.equal(conn.closed, true, '停止时必须关闭客户端连接')
+  } finally {
+    await hub.stop().catch(() => {})
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
+
+test('ScrcpyHub：会话意外结束且仍有客户端时按显示屏自动重启', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-restart-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar, resolveDisplayId: () => 2 })
+  const conn = fakeConn()
+  let sessionRef = null
+  try {
+    await hub.addClient('fake-serial', conn, { displayId: 2 })
+    await waitFor(() => conn.frames.length >= 1, 6000, '收到帧')
+    const entry = hub.entries.get('fake-serial')
+    sessionRef = entry.session
+    const calls = []
+    hub.ensure = (serial, overrides) => {
+      calls.push([serial, overrides])
+      return Promise.resolve(sessionRef)
+    }
+    sessionRef.emit('end', { reason: 'video-closed' })
+    await waitFor(() => calls.length >= 1, 5000, '意外结束后自动重启')
+    assert.equal(calls[0][0], 'fake-serial')
+    assert.deepEqual(calls[0][1], { displayId: 2 }, '重启时应沿用原来的 displayId')
+  } finally {
+    if (sessionRef) await sessionRef.stop().catch(() => {})
+    await hub.stop().catch(() => {})
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

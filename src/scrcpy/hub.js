@@ -138,8 +138,18 @@ export class ScrcpyHub {
       this._broadcast(entry, 'text', JSON.stringify({ type: 'error', message: String(error && error.message || error) }))
     })
     session.on('end', (info) => {
-      this._broadcast(entry, 'text', JSON.stringify({ type: 'end', reason: info && info.reason }))
+      const reason = info && info.reason
+      this._broadcast(entry, 'text', JSON.stringify({ type: 'end', reason }))
       if (entry.session === session) entry.session = null
+      if (this.disposed) return
+      // 新会话从新的 IDR 开始：旧客户端需要再收一次 SPS/PPS 才能解码
+      for (const conn of entry.clients) conn.needsParams = true
+      if (!entry.clients.size) return
+      if (reason === 'stopped' || reason === 'plugin-unload') return
+      // 意外结束（adb 掉线、server 崩溃、视频 socket 断开）：带退避自动重启会话，
+      // 页面不用手动刷新，也不会因为「流已结束」一直黑着。
+      this.log('[scrcpy] 会话意外结束（' + (reason || 'unknown') + '），自动重启会话')
+      this._scheduleRestart(entry, session.displayId)
     })
 
     entry.session = session
@@ -251,6 +261,30 @@ export class ScrcpyHub {
     return session
   }
 
+  /**
+   * 会话意外结束后按指数退避重新 ensure（1s → 2s → … → 15s，成功后清零）。
+   * 只在该 serial 还有客户端时才重启，避免空会话反复拉起。
+   */
+  _scheduleRestart(entry, displayId) {
+    if (this.disposed || entry.restartTimer || !entry.clients.size) return
+    entry.restartFails = (entry.restartFails || 0) + 1
+    const delay = Math.min(15_000, 1000 * 2 ** (entry.restartFails - 1))
+    entry.restartTimer = setTimeout(() => {
+      entry.restartTimer = null
+      if (this.disposed || !entry.clients.size) return
+      const overrides = Number.isInteger(displayId) && displayId >= 0 ? { displayId } : {}
+      this.ensure(entry.serial, overrides)
+        .then(() => {
+          entry.restartFails = 0
+        })
+        .catch((error) => {
+          this.log('[scrcpy] 自动重启失败：' + (error instanceof Error ? error.message : String(error)))
+          this._scheduleRestart(entry)
+        })
+    }, delay)
+    if (entry.restartTimer.unref) entry.restartTimer.unref()
+  }
+
   removeClient(serial, conn) {
     const entry = this.entries.get(serial)
     if (!entry) return
@@ -300,9 +334,23 @@ export class ScrcpyHub {
     if (serial) {
       const entry = this.entries.get(serial)
       if (!entry) return true
+      if (entry.restartTimer) {
+        clearTimeout(entry.restartTimer)
+        entry.restartTimer = null
+      }
+      if (entry.idleTimer) clearTimeout(entry.idleTimer)
       const session = entry.session
       entry.session = null
-      if (entry.idleTimer) clearTimeout(entry.idleTimer)
+      // 主动停止：给所有客户端发 end 并关连接（之前只删 entry，页面会一直停在「流已结束」）
+      for (const conn of entry.clients) {
+        try {
+          conn.text(JSON.stringify({ type: 'end', reason: 'stopped' }))
+          conn.close(1000, 'stopped')
+        } catch {
+          /* 对端已断 */
+        }
+      }
+      entry.clients.clear()
       if (session) await session.stop().catch(() => {})
       this.entries.delete(entry.serial)
       return true
@@ -316,6 +364,7 @@ export class ScrcpyHub {
     const stops = []
     for (const entry of this.entries.values()) {
       if (entry.idleTimer) clearTimeout(entry.idleTimer)
+      if (entry.restartTimer) clearTimeout(entry.restartTimer)
       for (const conn of entry.clients) {
         try {
           conn.close(1001, 'plugin-unload')
