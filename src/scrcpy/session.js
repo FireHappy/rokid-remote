@@ -176,6 +176,12 @@ export class ScrcpySession extends EventEmitter {
     // 多屏 / 3D 分屏：scrcpy server 3.x 的 display_id 参数（与 master scrcpy_model 对齐）
     this.displayId =
       Number.isInteger(options.displayId) && options.displayId >= 0 ? options.displayId : null
+    // 关键帧间隔（秒）：scrcpy 默认 10s 才发一个 IDR，丢帧后要等十几秒才能恢复。
+    // 1s → 编码器约每 2s 吐一个 IDR（实测 476/2340/4630…ms），码率几乎不变。
+    this.keyFrameInterval =
+      Number.isInteger(options.keyFrameInterval) && options.keyFrameInterval > 0
+        ? options.keyFrameInterval
+        : 1
     this.log = options.log || (() => {})
 
     this.scid = null
@@ -187,6 +193,10 @@ export class ScrcpySession extends EventEmitter {
     this.proc = null
     this.parser = new H264AccessUnitParser()
     this.codec = null
+    // 参数集：只随第一节 IDR 下发，晚加入的客户端要靠 hub 补发
+    this.sps = null
+    this.pps = null
+    this.remoteJar = null
     this.width = 0
     this.height = 0
     this.deviceName = ''
@@ -246,6 +256,7 @@ export class ScrcpySession extends EventEmitter {
 
     this.log(`push ${this.serverJar} -> ${remoteJar}`)
     await adb('push', this.serverJar, remoteJar)
+    this.remoteJar = remoteJar
 
     await adb('forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`)
 
@@ -266,6 +277,8 @@ export class ScrcpySession extends EventEmitter {
       `video_bit_rate=${this.bitRate}`,
       `max_fps=${this.maxFps}`,
       'video_codec=h264',
+      // 周期关键帧：否则编码器只在流开头发一个 IDR，客户端一旦丢帧就永远等不到关键帧
+      `video_codec_options=i-frame-interval=${this.keyFrameInterval}`,
       'cleanup=false',
       `scid=${this.scid}`,
     ]
@@ -361,7 +374,9 @@ export class ScrcpySession extends EventEmitter {
 
   _onVideo(chunk) {
     this.bytes += chunk.length
-    const { units, keyFlags } = this.parser.push(chunk)
+    const { units, keyFlags, sps, pps } = this.parser.push(chunk)
+    if (sps) this.sps = sps
+    if (pps) this.pps = pps
     for (let i = 0; i < units.length; i += 1) {
       this.frames += 1
       this.emit('frame', { unit: units[i], key: Boolean(keyFlags[i]) })
@@ -412,7 +427,14 @@ export class ScrcpySession extends EventEmitter {
     if (this.scid && this.port) {
       await run(this.adbBin, ['-s', this.serial, 'forward', '--remove', `tcp:${this.port}`]).catch(() => {})
     }
+    // cleanup=false 时 server 不会自己删 jar：会话结束就清掉，别让 /data/local/tmp 越堆越多
+    if (this.remoteJar) {
+      await run(this.adbBin, ['-s', this.serial, 'shell', 'rm', '-f', this.remoteJar]).catch(() => {})
+      this.remoteJar = null
+    }
     this.parser = new H264AccessUnitParser()
+    this.sps = null
+    this.pps = null
     await Promise.all(closes).catch(() => {})
     if (wasRunning && !silent) this.emit('end', { reason: 'stopped' })
     return this

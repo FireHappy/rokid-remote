@@ -96,6 +96,12 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
       .find((line) => line.some((item) => String(item).includes('app_process')))
     assert.ok(shellArgs, '应记录到起 server 的 adb shell 参数')
     assert.equal(shellArgs.some((item) => String(item).includes('display_id=2')), true)
+    // 周期关键帧：默认 10s 才一个 IDR，客户端丢了帧要冻十几秒；i-frame-interval=1 实测约 2s 一个
+    assert.equal(
+      shellArgs.some((item) => String(item).includes('video_codec_options=i-frame-interval=1')),
+      true,
+      '起 server 应带 i-frame-interval',
+    )
 
     await waitFor(() => frames.length >= 2 && frames.some((frame) => frame.key), 5000, 'frames')
     assert.equal(frames.length >= 2, true)
@@ -130,4 +136,19 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
   }
 
   assert.equal(session.state.running, false)
+
+  // 会话结束要清掉设备端 jar（cleanup=false 时 server 自己不删，否则 /data/local/tmp 越堆越多）
+  const allArgs = readFileSync(argvFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.ok(
+    allArgs.some(
+      (args) =>
+        args.includes('shell') &&
+        args.includes('rm') &&
+        args.some((item) => String(item).includes('/data/local/tmp/scrcpy-server-')),
+    ),
+    '停会话应删除设备端 scrcpy jar',
+  )
 })

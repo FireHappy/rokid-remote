@@ -32,7 +32,6 @@ export class ScrcpyHub {
         pending: null,
         idleTimer: null,
         frames: 0,
-        lastKey: null,
         displayStreak: 0,
       }
       this.entries.set(serial, entry)
@@ -63,12 +62,34 @@ export class ScrcpyHub {
     return ''
   }
 
+  /**
+   * SPS/PPS 起始码 NAL（不含 VCL）。scrcpy 只在流开头带一次 SPS/PPS；晚加入的客户端
+   * 必须把参数集并进它收到的第一个关键帧（不能单独发一包：浏览器解只带参数集的
+   * chunk 会报 "A key frame is required"，而只给旧关键帧又缺参考帧）。
+   */
+  _codecParams(session) {
+    const sps = session && session.sps
+    const pps = session && session.pps
+    if (!sps || !pps) return null
+    return Buffer.concat([sps, pps])
+  }
+
+  _unitHasSps(unit) {
+    for (let i = 0; i + 4 < unit.length; i += 1) {
+      if (unit[i] === 0 && unit[i + 1] === 0 && unit[i + 2] === 1 && (unit[i + 3] & 0x1f) === 7) return true
+    }
+    return false
+  }
+
   /** 取得（必要时启动）某设备的会话 */
   async ensure(serial, overrides = {}) {
     const entry = this._entry(serial)
     const explicitDisplay =
       Number.isInteger(overrides.displayId) && overrides.displayId >= 0 ? overrides.displayId : null
-    const resolved = explicitDisplay !== null ? null : await this._resolveDisplay(serial)
+    // 即使调用方显式给了 displayId，也要解析一次屏幕列表：裁剪参数（crop）靠屏幕尺寸决定。
+    // 之前显式路径直接跳过解析 → _cropFor 拿到空列表 → 3840×1200 眼镜屏按全宽编码，
+    // 像素翻倍、码率翻倍，编码/传输/解码每一环都更慢。
+    const resolved = await this._resolveDisplay(serial)
     const resolvedId =
       resolved && typeof resolved === 'object' ? resolved.displayId : resolved
     if (resolved && typeof resolved === 'object' && Array.isArray(resolved.displays)) {
@@ -110,8 +131,6 @@ export class ScrcpyHub {
       const payload = Buffer.allocUnsafe(unit.length + 1)
       payload[0] = key ? 1 : 0
       unit.copy(payload, 1)
-      // 缓存最近一个关键帧：晚加入的客户端先补这一帧才能解码，不必重开整条流
-      if (key) entry.lastKey = payload
       this._broadcast(entry, 'binary', payload)
     })
     session.on('error', (error) => {
@@ -125,7 +144,6 @@ export class ScrcpyHub {
 
     entry.session = session
     entry.frames = 0
-    entry.lastKey = null
     entry.pending = session.start()
     try {
       await entry.pending
@@ -201,6 +219,9 @@ export class ScrcpyHub {
       entry.idleTimer = null
     }
     entry.clients.add(conn)
+    // 先打标记再 await：流在跑时 ensure 会立刻返回，期间广播可能已经把 delta 帧发给它；
+    // 只有带 SPS/PPS 的关键帧能让新客户端起播。
+    conn.needsParams = true
 
     let session
     try {
@@ -214,8 +235,8 @@ export class ScrcpyHub {
       return session
     }
 
-    // 补一份当前参数；再补一帧缓存的关键帧，新建客户端无需重开整条流即可起播。
-    // 重开流会把其它已连接的客户端一起踢断（「流断开，重连中」），所以这里只补帧。
+    // 补一份当前参数；二进制流从下一个关键帧开始（_broadcast 会把 SPS/PPS 并进这一帧），
+    // 不回放缓存关键帧：旧帧缺参考帧，解出来只会花屏。
     conn.text(
       JSON.stringify({
         type: 'config',
@@ -227,7 +248,6 @@ export class ScrcpyHub {
         state: session.state,
       }),
     )
-    if (!conn.closed && entry.lastKey && entry.session === session) conn.binary(entry.lastKey)
     return session
   }
 
@@ -310,14 +330,27 @@ export class ScrcpyHub {
   }
 
   _broadcast(entry, kind, payload) {
+    const key = kind === 'binary' && payload[0] === 1
+    const params = key ? this._codecParams(entry.session) : null
     for (const conn of entry.clients) {
       if (conn.closed) {
         entry.clients.delete(conn)
         continue
       }
       try {
-        if (kind === 'text') conn.text(payload)
-        else conn.binary(payload)
+        if (kind === 'text') {
+          conn.text(payload)
+          continue
+        }
+        let data = payload
+        // 新客户端从「带 SPS/PPS 的关键帧」起播（i-frame-interval=1 → 最多等 2s）
+        if (key && conn.needsParams) {
+          conn.needsParams = false
+          if (params && !this._unitHasSps(payload.subarray(1))) {
+            data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
+          }
+        }
+        conn.binary(data)
       } catch {
         entry.clients.delete(conn)
       }

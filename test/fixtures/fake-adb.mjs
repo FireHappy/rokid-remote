@@ -161,6 +161,10 @@ const main = () => {
       child.on('exit', (code) => process.exit(code === null ? 0 : code))
       return
     }
+    if (shellLine.startsWith('rm -f ')) {
+      // 停会话清理设备端 jar
+      return ok('')
+    }
     if (shellLine === 'getprop' || shellLine.startsWith('getprop ')) {
       return ok(process.env.FAKE_ADB_PROPS || DEFAULT_PROPS)
     }

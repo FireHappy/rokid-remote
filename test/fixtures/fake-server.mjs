@@ -51,8 +51,10 @@ const server = net.createServer((socket) => {
   frameTimer = setInterval(() => {
     if (video.destroyed) return
     n += 1
-    // 每个"帧"后跟下一个帧的起始码，逼出 AU 收口；首帧带 SPS/PPS+IDR（真机 scrcpy 行为）
-    const payload = n === 1 || n % 3 === 0 ? Buffer.concat([sps, pps, idr]) : slice
+    // 每个"帧"后跟下一个帧的起始码，逼出 AU 收口。
+    // 真机 scrcpy 只在流开头带一次 SPS/PPS，之后的关键帧不带：晚加入的客户端
+    // 必须靠 hub 补发参数集才能解码（fixture 也照此回放，避免掩盖该问题）。
+    const payload = n === 1 ? Buffer.concat([sps, pps, idr]) : n % 3 === 0 ? idr : slice
     video.write(payload)
   }, 10)
 })

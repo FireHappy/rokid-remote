@@ -2,7 +2,8 @@
 //
 // 关键回归：scrcpy 只在一路流开头下发 SPS/PPS + IDR。页面刷新/晚加入的客户端如果接在
 // 运行中的流上，只能收到 P 帧，解码器永远等不到关键帧 → 黑屏。hub 必须给新客户端补发
-// 缓存的关键帧，同时不能重开流（重开会把其它客户端一起踢断，表现为「流断开，重连中」）。
+// 缓存的 SPS/PPS（之后靠周期 IDR 起播），同时不能重开流（重开会把其它客户端一起踢断，
+// 表现为「流断开，重连中」）。
 
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -88,7 +89,22 @@ test('ScrcpyHub：晚到的客户端补发缓存关键帧，且不踢断已有�
       .map((line) => JSON.parse(line))
       .filter((msg) => msg.type === 'config')
     assert.ok(configs.length >= 1, '新客户端必须收到 config 文本帧')
-    assert.equal(second.frames[0][0], 1, '新客户端收到的首个二进制帧必须是关键帧')
+
+    // 真机 scrcpy 只在流开头带一次 SPS/PPS：晚加入的客户端必须先收到参数集，
+    // 才能建出 avc1 解码器；之后它自己等下一个 IDR（i-frame-interval=1 → ≤2s）。
+    const nalTypes = (buf) => {
+      const types = []
+      for (let i = 0; i + 4 < buf.length; i += 1) {
+        if (buf[i] === 0 && buf[i + 1] === 0 && buf[i + 2] === 1) types.push(buf[i + 3] & 0x1f)
+      }
+      return types
+    }
+    // 直播中的 delta 帧会先到（客户端自己丢弃），但第一个关键帧必须带 SPS/PPS 才能起播
+    await waitFor(() => second.frames.some((frame) => frame[0] === 1), 6000, '新客户端收到关键帧')
+    const firstKey = second.frames.find((frame) => frame[0] === 1)
+    const types = nalTypes(firstKey)
+    assert.ok(types.includes(7), '第一个关键帧里必须补上 SPS')
+    assert.ok(types.includes(8), '第一个关键帧里必须补上 PPS')
     const firstGotEnd = first.texts
       .map((line) => JSON.parse(line))
       .some((msg) => msg.type === 'end')
@@ -177,6 +193,51 @@ test('ScrcpyHub：resolveDisplayId 返回 { displayId, displays } 时不得误�
     wanted = { displays: [{ id: 19, width: 3840, height: 1200, type: 'EXTERNAL' }], displayId: 19 }
     await waitFor(() => argvText().includes('display_id=19'), 8000, 'Display 真的变化后重开到 19')
     assert.equal(hub.entries.get('fake-serial').session.displayId, 19)
+  } finally {
+    await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
+
+test('ScrcpyHub：显式 displayId 时也按屏幕尺寸裁剪，并带周期关键帧参数', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-crop-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const argvFile = path.join(dir, 'argv.jsonl')
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: argvFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  // 客户端总是显式带 displayId：此时也必须先解析屏幕尺寸，否则 _cropFor 拿不到列表，
+  // 3840×1200 眼镜屏会按全宽编码（像素/码率翻倍）。
+  const hub = new ScrcpyHub({
+    adbBin: fakeAdb,
+    serverJar,
+    resolveDisplayId: () => ({
+      displays: [{ id: 2, width: 3840, height: 1200, type: 'EXTERNAL' }],
+      displayId: 2,
+    }),
+  })
+  const conn = fakeConn()
+  try {
+    await hub.addClient('fake-serial', conn, { displayId: 2 })
+    const config = conn.texts.map((line) => JSON.parse(line)).find((msg) => msg.type === 'config')
+    assert.ok(config, '应收到 config 文本帧')
+    assert.equal(config.cropped, true, '显式 displayId 也必须裁剪（只编码左眼）')
+
+    const argvText = readFileSync(argvFile, 'utf8')
+    assert.ok(argvText.includes('display_id=2'), 'displayId 应进入 server 参数')
+    assert.ok(argvText.includes('crop=1920:1200:0:0'), '起 server 必须带左眼裁剪参数')
+    assert.ok(
+      argvText.includes('video_codec_options=i-frame-interval=1'),
+      '必须带周期关键帧参数（否则丢帧后永远等不到 IDR）',
+    )
   } finally {
     await hub.stop()
     for (const key of Object.keys(env)) delete process.env[key]
