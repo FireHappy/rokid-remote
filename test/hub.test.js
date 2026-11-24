@@ -1,8 +1,8 @@
 // Orbit UXR —— ScrcpyHub 客户端接入测试
 //
 // 关键回归：scrcpy 只在一路流开头下发 SPS/PPS + IDR。页面刷新/晚加入的客户端如果接在
-// 运行中的流上，只能收到 P 帧，解码器永远等不到关键帧 → 黑屏。hub 必须在有新客户端
-// 接入且流已出过帧时重开一路流，保证新客户端从关键帧开始。
+// 运行中的流上，只能收到 P 帧，解码器永远等不到关键帧 → 黑屏。hub 必须给新客户端补发
+// 缓存的关键帧，同时不能重开流（重开会把其它客户端一起踢断，表现为「流断开，重连中」）。
 
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -59,7 +59,7 @@ function fakeConn() {
   }
 }
 
-test('ScrcpyHub：晚到的客户端重开一路流并从关键帧开始', async () => {
+test('ScrcpyHub：晚到的客户端补发缓存关键帧，且不踢断已有客户端', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'orbit-hub-'))
   const fakeAdb = path.join(dir, 'adb')
   writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
@@ -89,6 +89,12 @@ test('ScrcpyHub：晚到的客户端重开一路流并从关键帧开始', async
       .filter((msg) => msg.type === 'config')
     assert.ok(configs.length >= 1, '新客户端必须收到 config 文本帧')
     assert.equal(second.frames[0][0], 1, '新客户端收到的首个二进制帧必须是关键帧')
+    const firstGotEnd = first.texts
+      .map((line) => JSON.parse(line))
+      .some((msg) => msg.type === 'end')
+    assert.equal(firstGotEnd, false, '接入新客户端不得结束已有客户端的流')
+    const firstFramesBefore = first.frames.length
+    await waitFor(() => first.frames.length > firstFramesBefore, 6000, '已有客户端继续收帧')
   } finally {
     await hub.stop()
     for (const key of Object.keys(env)) delete process.env[key]

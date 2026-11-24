@@ -148,6 +148,75 @@ export function validateToolArgs(tool, args) {
   return { ok: true, args: clean }
 }
 
+/** 控制通道的常驻连接池：避免每条指令都重新握手（一次握手约 100–200ms）。 */
+const clientPool = new Map()
+
+function poolKey(target) {
+  return `${target.host}:${target.port}`
+}
+
+async function acquireClient(target, timeoutMs) {
+  const key = poolKey(target)
+  let entry = clientPool.get(key)
+  if (entry) {
+    if (entry.connecting) {
+      try {
+        await entry.connecting
+      } catch {
+        /* 下面统一重连 */
+      }
+    }
+    if (entry.conn) return entry
+    clientPool.delete(key)
+  }
+  entry = { key, conn: null, connecting: null, chain: Promise.resolve() }
+  entry.connecting = openWsClient(target.port, { host: target.host, timeoutMs })
+  clientPool.set(key, entry)
+  try {
+    entry.conn = await entry.connecting
+  } catch (error) {
+    clientPool.delete(key)
+    throw error
+  } finally {
+    entry.connecting = null
+  }
+  return entry
+}
+
+function dropClient(entry) {
+  if (!entry) return
+  if (clientPool.get(entry.key) === entry) clientPool.delete(entry.key)
+  try {
+    if (entry.conn) entry.conn.close()
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 同一条连接上按顺序发请求：服务端按到达顺序回包，串行化才能一一对应。 */
+function requestOnClient(entry, text, timeoutMs) {
+  const previous = entry.chain || Promise.resolve()
+  let release
+  entry.chain = new Promise((resolve) => {
+    release = resolve
+  })
+  return (async () => {
+    await previous
+    try {
+      entry.conn.send(text)
+      return await entry.conn.next(timeoutMs)
+    } finally {
+      release()
+    }
+  })()
+}
+
+/** 主动清空常驻连接（桥断开 / 端口变更 / 插件卸载时调用） */
+export function resetBridgeClients() {
+  for (const entry of [...clientPool.values()]) dropClient(entry)
+  clientPool.clear()
+}
+
 /** 探活：WebSocket 发 sdk.health；不可达时返回 {reachable:false, error}，不抛异常 */
 export async function bridgeHealth(port, timeoutMs = 1200) {
   let conn = null
@@ -199,11 +268,10 @@ export async function callBridge(tool, args = {}, opts = {}) {
   }
 
   const timeoutMs = Number(opts.timeoutMs) || 5000
-  let conn = null
+  let entry = null
   try {
-    conn = await openWsClient(target.port, { host: target.host, timeoutMs })
-    conn.send(JSON.stringify({ tool, args: JSON.stringify(checked.args) }))
-    const text = await conn.next(timeoutMs)
+    entry = await acquireClient(target, timeoutMs)
+    const text = await requestOnClient(entry, JSON.stringify({ tool, args: JSON.stringify(checked.args) }), timeoutMs)
     let payload = null
     try {
       payload = text ? JSON.parse(text) : null
@@ -224,6 +292,8 @@ export async function callBridge(tool, args = {}, opts = {}) {
     }
     return { ...payload, ok: true, tool: payload.tool || tool, state: parseJsonField(payload.state), data: parseJsonField(payload.data) }
   } catch (error) {
+    // 连接可能已错位（超时后迟到的回包会污染后续请求），直接丢弃重连。
+    dropClient(entry)
     const timeout = error instanceof Error && (error.code === 'bridge-timeout' || error.name === 'AbortError')
     return {
       ok: false,
@@ -235,8 +305,6 @@ export async function callBridge(tool, args = {}, opts = {}) {
           ? error.message
           : String(error),
     }
-  } finally {
-    if (conn) conn.close()
   }
 }
 

@@ -324,7 +324,10 @@ export async function startWsServer({ port = 0, host = '127.0.0.1', onText } = {
     res.end('WebSocket only')
   })
 
+  const sockets = new Set()
   server.on('upgrade', (req, socket, head) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
     const conn = upgradeToWebSocket(req, socket, head, {
       onMessage: (data, isText) => {
         if (!isText) return
@@ -350,6 +353,13 @@ export async function startWsServer({ port = 0, host = '127.0.0.1', onText } = {
   return {
     port: address.port,
     url: `ws://${host}:${address.port}`,
-    close: () => new Promise((done) => server.close(() => done())),
+    close: () =>
+      new Promise((done) => {
+        // 常驻客户端会一直占着连接，close 前必须先把已升级的 socket 全部断开，否则 close 回调永远不来。
+        for (const socket of sockets) socket.destroy()
+        sockets.clear()
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections()
+        server.close(() => done())
+      }),
   }
 }

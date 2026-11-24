@@ -32,6 +32,7 @@ export class ScrcpyHub {
         pending: null,
         idleTimer: null,
         frames: 0,
+        lastKey: null,
         displayStreak: 0,
       }
       this.entries.set(serial, entry)
@@ -93,6 +94,8 @@ export class ScrcpyHub {
       const payload = Buffer.allocUnsafe(unit.length + 1)
       payload[0] = key ? 1 : 0
       unit.copy(payload, 1)
+      // 缓存最近一个关键帧：晚加入的客户端先补这一帧才能解码，不必重开整条流
+      if (key) entry.lastKey = payload
       this._broadcast(entry, 'binary', payload)
     })
     session.on('error', (error) => {
@@ -106,6 +109,7 @@ export class ScrcpyHub {
 
     entry.session = session
     entry.frames = 0
+    entry.lastKey = null
     entry.pending = session.start()
     try {
       await entry.pending
@@ -172,14 +176,6 @@ export class ScrcpyHub {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
     }
-    // scrcpy 只在一路流开头发 SPS/PPS + IDR：中途加入的客户端拿不到关键帧会一直黑屏。
-    // 已有流在跑且已经出过帧时重开一路，让新客户端从关键帧开始解码。
-    if (entry.session && entry.session.running && entry.frames > 0) {
-      const previous = entry.session
-      entry.session = null
-      entry.frames = 0
-      await previous.stop().catch(() => {})
-    }
     entry.clients.add(conn)
 
     let session
@@ -194,8 +190,8 @@ export class ScrcpyHub {
       return session
     }
 
-    // 补一份当前参数；流本身已经从头重开过（见上面 addClient 开头的重开逻辑），
-    // 新客户端接下来收到的第一帧就是关键帧
+    // 补一份当前参数；再补一帧缓存的关键帧，新建客户端无需重开整条流即可起播。
+    // 重开流会把其它已连接的客户端一起踢断（「流断开，重连中」），所以这里只补帧。
     conn.text(
       JSON.stringify({
         type: 'config',
@@ -206,6 +202,7 @@ export class ScrcpyHub {
         state: session.state,
       }),
     )
+    if (!conn.closed && entry.lastKey && entry.session === session) conn.binary(entry.lastKey)
     return session
   }
 
