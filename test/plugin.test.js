@@ -125,6 +125,7 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
   assert.ok(routes.has('/remote/scrcpy'), '应注册 /remote/scrcpy')
   assert.ok(routes.has('/remote/scrcpy/stop'), '应注册 /remote/scrcpy/stop')
   assert.ok(upgrades.has('/remote/stream'), '应注册 /remote/stream 升级')
+  assert.ok(upgrades.has('/remote/control'), '应注册 /remote/control 升级')
 
   const port = await freePort()
   const server = http.createServer((req, res) => {
@@ -198,6 +199,18 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     assert.equal(first.readUInt8(1), 0, 'down')
     assert.equal(first.readInt32BE(10), 640, '0.5 × 1280')
     assert.equal(first.readInt32BE(14), 360, '0.5 × 720')
+
+    // 控制小通道：/remote/control 独立 WS 也能注入触摸（与视频帧分流）
+    const controlBefore = controlHex().length
+    const ctl = new WebSocket(`ws://127.0.0.1:${port}/remote/control?serial=fake-serial`)
+    await new Promise((resolve, reject) => {
+      ctl.addEventListener('open', resolve, { once: true })
+      ctl.addEventListener('error', reject, { once: true })
+    })
+    ctl.send(JSON.stringify({ type: 'touch', action: 'down', x: 0.25, y: 0.5 }))
+    ctl.send(JSON.stringify({ type: 'touch', action: 'up', x: 0.25, y: 0.5 }))
+    await waitFor(() => controlHex().length >= controlBefore + 64)
+    ctl.close()
 
     const after = await request(port, 'GET', '/remote/scrcpy')
     assert.equal(after.json.sessions.length, 1)
