@@ -112,8 +112,18 @@ export class ScrcpyHub {
       return this.ensure(serial, overrides)
     }
 
+    let transport = this.options.transport || 'adb'
+    if (typeof this.options.resolveTransport === 'function') {
+      try {
+        transport = (await this.options.resolveTransport(serial)) || transport
+      } catch {
+        /* 读配置失败按默认走 */
+      }
+    }
     const session = new ScrcpySession({
       serial,
+      transport,
+      tcpHost: this.options.tcpHost,
       adbBin: this.options.adbBin,
       serverJar: this.options.serverJar,
       serverVersion: this.options.serverVersion,

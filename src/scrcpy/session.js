@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
+import os from 'node:os'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -26,12 +27,34 @@ import { H264AccessUnitParser, findStartCode, nalType } from './h264.js'
 import { ACTION_DOWN, ACTION_MOVE, ACTION_UP, encodeTouch, toFramePoint } from './control.js'
 
 const DEFAULT_SERVER_JAR = fileURLToPath(new URL('../../vendor/scrcpy-server', import.meta.url))
+// 魔改版 server：支持 tcp_host/tcp_port，直接连回宿主端口，绕开 adb forward
+const DIRECT_SERVER_JAR = fileURLToPath(new URL('../../vendor/scrcpy-server-direct', import.meta.url))
 const DUMMY = 1
 // 单个 access unit 上限：异常流（meta 头被写坏）时及时丢弃而不是无限等
 const MAX_META_UNIT = 8 * 1024 * 1024
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+// 回退 adb 时必须换回原版 server jar（魔改版不带 tcp_host 也能跑 adb 模式，但版本一致更稳）
+function options_jar_fallback(session) {
+  return process.env.ROKID_REMOTE_SCRCPY_SERVER || DEFAULT_SERVER_JAR
+}
+
+/** 宿主在局域网里的 IPv4（优先与设备同网段，其次第一个非回环地址） */
+export function detectHostIp(serial) {
+  const deviceIp = String(serial || '').includes(':') ? String(serial).split(':')[0] : ''
+  const prefix = deviceIp.split('.').slice(0, 3).join('.')
+  const candidates = []
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const addr of addrs || []) {
+      if (addr.family !== 'IPv4' || addr.internal) continue
+      candidates.push({ address: addr.address, sameSubnet: Boolean(prefix) && addr.address.startsWith(prefix + '.') })
+    }
+  }
+  const hit = candidates.find((item) => item.sameSubnet) || candidates[0]
+  return hit ? hit.address : null
 }
 
 function run(bin, args, opts = {}) {
@@ -165,7 +188,10 @@ export class ScrcpySession extends EventEmitter {
     super()
     this.serial = options.serial
     this.adbBin = options.adbBin || process.env.ROKID_REMOTE_ADB || 'adb'
-    this.serverJar = options.serverJar || process.env.ROKID_REMOTE_SCRCPY_SERVER || DEFAULT_SERVER_JAR
+    // transport=direct：server 反过来连宿主端口（局域网直连，无 adb forward）
+    this.transport = options.transport || process.env.ROKID_REMOTE_SCRCPY_TRANSPORT || 'adb'
+    this.tcpHost = options.tcpHost || process.env.ROKID_REMOTE_TCP_HOST || null
+    this.serverJar = options.serverJar || process.env.ROKID_REMOTE_SCRCPY_SERVER || (this.transport === 'direct' ? DIRECT_SERVER_JAR : DEFAULT_SERVER_JAR)
     this.serverVersion = options.serverVersion || process.env.ROKID_REMOTE_SCRCPY_VERSION || '3.3.4'
     // max_size=0 表示不缩放，按目标 Display 的原生分辨率编码（眼镜屏 3840×1200）。
     // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
@@ -192,6 +218,18 @@ export class ScrcpySession extends EventEmitter {
     this.port = null
     this.running = false
     this.starting = false
+    for (const socket of this._directSockets || []) {
+      if (socket && !socket.destroyed) socket.destroy()
+    }
+    this._directSockets = []
+    if (this._directServer) {
+      try {
+        this._directServer.close()
+      } catch {
+        /* ignore */
+      }
+      this._directServer = null
+    }
     this.video = null
     this.control = null
     this.proc = null
@@ -205,6 +243,8 @@ export class ScrcpySession extends EventEmitter {
     this.sps = null
     this.pps = null
     this.remoteJar = null
+    this._directServer = null
+    this._directSockets = []
     this.width = 0
     this.height = 0
     this.deviceName = ''
@@ -219,6 +259,7 @@ export class ScrcpySession extends EventEmitter {
       running: this.running,
       serial: this.serial,
       scid: this.scid,
+      transport: this.transport,
       port: this.port,
       codec: this.codec,
       width: this.width,
@@ -242,8 +283,25 @@ export class ScrcpySession extends EventEmitter {
       this.startedAt = Date.now()
       return this
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error)
-      await this.stop({ silent: true })
+      const message = error instanceof Error ? error.message : String(error)
+      this.lastError = message
+      await this.stop({ silent: true }).catch(() => {})
+      if (this.transport === 'direct') {
+        // 局域网直连失败（防火墙/网段/端口占用）自动退回 adb，不让面板直接黑屏
+        this.log('direct 失败，回退 adb：' + message)
+        this.transport = 'adb'
+        this.serverJar = options_jar_fallback(this)
+        try {
+          await this._start()
+          this.running = true
+          this.startedAt = Date.now()
+          return this
+        } catch (error2) {
+          this.lastError = error2 instanceof Error ? error2.message : String(error2)
+          await this.stop({ silent: true }).catch(() => {})
+          throw error2
+        }
+      }
       throw error
     } finally {
       this.starting = false
@@ -259,6 +317,23 @@ export class ScrcpySession extends EventEmitter {
     this.scid = (randomBytes(4).readUInt32BE(0) & 0x7fffffff).toString(16).padStart(8, '0')
     const remoteJar = `/data/local/tmp/scrcpy-server-${this.serverVersion}_${this.scid}`
     this.port = await freePort()
+    let tcpHost = null
+    if (this.transport === 'direct') {
+      tcpHost = this.tcpHost || detectHostIp(this.serial)
+      if (!tcpHost) throw new Error('scrcpy-direct-host-ip-unknown')
+      // 先监听好，server 起来后会立刻连回来（顺序：video → control）
+      this._directSockets = []
+      this._directServer = net.createServer((socket) => {
+        socket.setNoDelay(true)
+        socket.setKeepAlive(true, 5000)
+        this._directSockets.push(socket)
+      })
+      await new Promise((resolve, reject) => {
+        this._directServer.once('error', reject)
+        this._directServer.listen(this.port, '0.0.0.0', resolve)
+      })
+      this.log(`direct tcp ${tcpHost}:${this.port}`)
+    }
 
     const adb = (...args) => run(this.adbBin, ['-s', this.serial, ...args])
 
@@ -266,7 +341,9 @@ export class ScrcpySession extends EventEmitter {
     await adb('push', this.serverJar, remoteJar)
     this.remoteJar = remoteJar
 
-    await adb('forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`)
+    if (this.transport !== 'direct') {
+      await adb('forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`)
+    }
 
     const args = [
       `CLASSPATH=${remoteJar}`,
@@ -275,7 +352,7 @@ export class ScrcpySession extends EventEmitter {
       'com.genymobile.scrcpy.Server',
       this.serverVersion,
       'log_level=info',
-      'tunnel_forward=true',
+      `tunnel_forward=${this.transport === 'direct' ? 'false' : 'true'}`,
       `send_frame_meta=${this.frameMeta ? 'true' : 'false'}`,
       'stay_awake=true',
       'audio=false',
@@ -290,6 +367,10 @@ export class ScrcpySession extends EventEmitter {
       'cleanup=false',
       `scid=${this.scid}`,
     ]
+    if (this.transport === 'direct') {
+      args.push(`tcp_host=${tcpHost}`)
+      args.push(`tcp_port=${this.port}`)
+    }
     if (this.crop) args.push(`crop=${this.crop}`)
     if (this.displayId !== null) args.push(`display_id=${this.displayId}`)
 
@@ -312,17 +393,28 @@ export class ScrcpySession extends EventEmitter {
     // 1) 视频 socket：server accept 后立刻写 1 字节 dummy，随后阻塞在
     //    LocalServerSocket.accept() 等待 control 连接——设备名与视频头要等
     //    control 连接建立后才会发出（scrcpy 3.x DesktopConnection.open 的顺序）。
-    const video = await this._openStream(10000, async (reader) => {
-      await reader.read(DUMMY)
-    })
-    this.video = video.socket
-    const videoReader = video.reader
+    let videoReader
+    if (this.transport === 'direct') {
+      // server 连回来的两路：第一路 video（带 dummy 字节），第二路 control
+      await this._waitDirectSockets(15000)
+      const [videoSocket, controlSocket] = this._directSockets
+      this.video = videoSocket
+      this.control = controlSocket
+      videoReader = new SocketReader(videoSocket)
+      await videoReader.read(DUMMY, 10000)
+    } else {
+      const video = await this._openStream(10000, async (reader) => {
+        await reader.read(DUMMY)
+      })
+      this.video = video.socket
+      videoReader = video.reader
 
-    // 2) 控制 socket：必须赶在读设备名前连上；同一 forward 端口的第二条连接。
-    //    只会有第一个 socket 收到 dummy，控制连接上不再有 dummy。
-    this.control = (
-      await this._openStream(5000, async () => {})
-    ).socket
+      // 2) 控制 socket：必须赶在读设备名前连上；同一 forward 端口的第二条连接。
+      //    只会有第一个 socket 收到 dummy，控制连接上不再有 dummy。
+      this.control = (
+        await this._openStream(5000, async () => {})
+      ).socket
+    }
 
     // 3) 视频头：设备名(64) + codec(4) + 宽高(8)
     const nameBuf = await videoReader.read(64)
@@ -378,6 +470,22 @@ export class ScrcpySession extends EventEmitter {
       }
     }
     throw lastError || new Error('scrcpy-connect-timeout')
+  }
+
+  /** 等 direct 模式的两条回连就绪（server 会先连 video 再连 control） */
+  _waitDirectSockets(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const deadline = Date.now() + timeoutMs
+      const tick = () => {
+        if (this._directSockets.length >= 2) return resolve()
+        if (this.proc && this.proc.exitCode !== null) {
+          return reject(new Error(this.lastError || `scrcpy-server-exit:${this.proc.exitCode}`))
+        }
+        if (Date.now() > deadline) return reject(new Error('scrcpy-direct-accept-timeout'))
+        setTimeout(tick, 20)
+      }
+      tick()
+    })
   }
 
   _onVideo(chunk) {
