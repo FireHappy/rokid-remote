@@ -238,25 +238,22 @@ export class ScrcpyHub {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
     }
-    entry.clients.add(conn)
-    // 先打标记再 await：流在跑时 ensure 会立刻返回，期间广播可能已经把 delta 帧发给它；
     // 只有带 SPS/PPS 的关键帧能让新客户端起播。
     conn.needsParams = true
 
+    // 注意顺序：先 ensure（可能起会话）→ 发 config → 才把连接加入广播列表。
+    // 如果先加入，运行中的会话会把 delta 帧先发出去（早于 config），
+    // 客户端在没有尺寸/参数时会花屏，config 一到再重建解码器，就闪黑一下。
     let session
     try {
       session = await this.ensure(serial, overrides)
     } catch (error) {
-      entry.clients.delete(conn)
       throw error
     }
     if (conn.closed) {
-      this.removeClient(serial, conn)
       return session
     }
 
-    // 补一份当前参数；二进制流从下一个关键帧开始（_broadcast 会把 SPS/PPS 并进这一帧），
-    // 不回放缓存关键帧：旧帧缺参考帧，解出来只会花屏。
     conn.text(
       JSON.stringify({
         type: 'config',
@@ -268,6 +265,7 @@ export class ScrcpyHub {
         state: session.state,
       }),
     )
+    entry.clients.add(conn)
     return session
   }
 
