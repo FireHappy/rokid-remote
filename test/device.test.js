@@ -161,17 +161,19 @@ test('deviceState：按字段缓存，页签轮询不会重复跑重命令', asy
   const calls = () => readFileSync(argvFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
   try {
     const cache = new Map()
-    const first = await deviceState('fake-serial', { cache })
+    // 用固定的假时钟：真机上这一测跑在繁忙机器上可能 >1s，用 Date.now() 会让 devices 缓存提前过期
+    const t0 = Date.now()
+    const first = await deviceState('fake-serial', { cache, now: t0 })
     assert.equal(first.connected, true)
     const afterFirst = calls().length
     assert.ok(afterFirst >= 4, '首次探测应包含 devices/getprop/wm size/dumpsys')
 
     // TTL 内再查：直接吃缓存，不再调用 adb
-    await deviceState('fake-serial', { cache, now: Date.now() + 100 })
+    await deviceState('fake-serial', { cache, now: t0 + 100 })
     assert.equal(calls().length, afterFirst, 'TTL 内不应重复调用 adb')
 
     // devices TTL 1s 过期、其它字段未过期：只补一次 `adb devices`
-    await deviceState('fake-serial', { cache, now: Date.now() + 5000 })
+    await deviceState('fake-serial', { cache, now: t0 + 5000 })
     const delta = calls().slice(afterFirst)
     assert.equal(delta.length, 1, '只有 devices 需要重查')
     assert.deepEqual(delta[0], ['devices'])
