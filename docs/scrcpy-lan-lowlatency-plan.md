@@ -14,7 +14,6 @@
 3. **UDP 传输（自研 H264 分片 + 简单 ARQ/FEC）**：把重传抖动从内核 TCP 队列里拿掉，目标 p99 < 30ms；
 4. 设备端编码参数再压一档（CBR、baseline、无 B 帧、`i-frame-interval` 已经是 1）。
 
-MRC「virtual-only」合层是一条独立的备选路线（见 §6），优势是坐标语义干净、无相机合层；劣势是要改 SDK 并重编 app，且仍要过 WebRTC 的 jitter buffer。建议等直连 TCP + UDP 验证完再评估。
 
 ## 2. 延迟分解与现状
 
@@ -81,10 +80,6 @@ app 渲染 → VirtualDisplay 合成 → MediaCodec 编码 → 传输(adb forwar
 - 代价：需要自己处理乱序/丢包/MTU（约 1200B payload），实现量比 B 大 3–5 倍。
 - 预期：p99 从 62ms 降到 20–30ms；但帧率稳定性依赖 WiFi 质量。
 
-### D. MRC virtual-only 合层（备选旁路）
-- MRC 服务端已经有 `virtual-only` 策略（`MrcCaptureConfig.STRATEGY_VIRTUAL_ONLY="virtual-only"`，`MrcConfigStore` 有 profile，`IMrcSessionManager.setCompositeStrategy` 暴露），SDK 有 `MrcService.SwitchCompositeStrategy` 和枚举，**只差生产者侧渲染实现**（`IsStrategyImplemented` 只放行 ost-*，`Pipeline/` 里没有 `VirtualOnlyCompositeStrategy`）。
-- 补上后：MRC 只输出虚拟相机画面（不含物理相机合层），坐标语义就是虚拟相机 viewport，顺带解决「鼠标对不齐」的根；但视频仍走 MRC 的 WebRTC（H.264 + jitter buffer），不保证比直连 TCP 快。
-- 成本：SDK ~150 行 + 重编 app（~20 分钟）+ 装包验证；适合作为「scrcpy 实在调不下去」的 Plan B。
 
 ## 5. 里程碑与验收
 
@@ -107,4 +102,4 @@ app 渲染 → VirtualDisplay 合成 → MediaCodec 编码 → 传输(adb forwar
 
 1. 直连 TCP 是否作为默认（我会先把它设为配置 `scrcpyTransport=direct`，失败自动回退，你重启后就能体验）；
 2. 是否投入 P3 UDP（预计 1–2 天，收益主要是 p99 稳定）；
-3. MRC virtual-only 是否要做（Plan B，需重编 app，解决坐标语义 + 不依赖 adb）。
+3. UDP 分片是否投入（P3）与呈现收尾的优先级。
