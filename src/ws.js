@@ -253,6 +253,7 @@ export function openWsClient(port, { host = '127.0.0.1', timeoutMs = 5000 } = {}
           return new Promise((resolveNext, rejectNext) => {
             const waiter = {
               resolve: resolveNext,
+              reject: rejectNext,
               timer: setTimeout(() => {
                 const index = waiters.indexOf(waiter)
                 if (index >= 0) waiters.splice(index, 1)
@@ -274,7 +275,7 @@ export function openWsClient(port, { host = '127.0.0.1', timeoutMs = 5000 } = {}
           closed = true
           for (const waiter of waiters.splice(0)) {
             clearTimeout(waiter.timer)
-            waiter.reject(new Error('WebSocket 已关闭'))
+            if (typeof waiter.reject === 'function') waiter.reject(new Error('WebSocket 已关闭'))
           }
           try {
             socket.close()
@@ -306,7 +307,7 @@ export function openWsClient(port, { host = '127.0.0.1', timeoutMs = 5000 } = {}
       closed = true
       for (const waiter of waiters.splice(0)) {
         clearTimeout(waiter.timer)
-        waiter.reject(new Error('WebSocket 已关闭'))
+        if (typeof waiter.reject === 'function') waiter.reject(new Error('WebSocket 已关闭'))
       }
     })
   })
