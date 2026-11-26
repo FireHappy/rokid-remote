@@ -326,6 +326,12 @@ export class ScrcpySession extends EventEmitter {
       this._directServer = net.createServer((socket) => {
         socket.setNoDelay(true)
         socket.setKeepAlive(true, 5000)
+        // 兜底：从 accept 到 SocketReader / control 监听接管之前有一个空窗期，
+        // 这期间 socket 上的 'error'（read ETIMEDOUT / ECONNRESET）如果没人接，
+        // Node 会抛未捕获异常，把整个 DSH host 带走。
+        socket.on('error', (error) => {
+          this.log('direct socket error: ' + (error && error.message ? error.message : String(error)))
+        })
         this._directSockets.push(socket)
       })
       await new Promise((resolve, reject) => {
@@ -400,6 +406,7 @@ export class ScrcpySession extends EventEmitter {
       const [videoSocket, controlSocket] = this._directSockets
       this.video = videoSocket
       this.control = controlSocket
+      this._watchControlSocket(controlSocket)
       videoReader = new SocketReader(videoSocket)
       await videoReader.read(DUMMY, 10000)
     } else {
@@ -414,6 +421,7 @@ export class ScrcpySession extends EventEmitter {
       this.control = (
         await this._openStream(5000, async () => {})
       ).socket
+      this._watchControlSocket(this.control)
     }
 
     // 3) 视频头：设备名(64) + codec(4) + 宽高(8)
@@ -485,6 +493,23 @@ export class ScrcpySession extends EventEmitter {
         setTimeout(tick, 20)
       }
       tick()
+    })
+  }
+
+  /**
+   * control socket 只写触摸、没人读；peer 静默掉线时内核会以 read ETIMEDOUT /
+   * ECONNRESET 的形式报错。没有 'error' 监听时 Node 会抛未捕获异常把宿主带走，
+   * 所以这里必须接住：记日志并让 hub 按意外结束重启会话。
+   */
+  _watchControlSocket(socket) {
+    if (!socket) return
+    socket.on('error', (error) => {
+      this.lastError = 'scrcpy-control:' + ((error && error.code) || 'error')
+      this.log('control socket error: ' + (error && error.message ? error.message : String(error)))
+      if (this.running) this.emit('error', error)
+    })
+    socket.on('close', () => {
+      if (this.running) this.emit('end', { reason: 'control-closed' })
     })
   }
 
