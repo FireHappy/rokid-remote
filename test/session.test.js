@@ -165,9 +165,9 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     allArgs.some(
       (args) =>
         args.includes('push') &&
-        args.some((item) => /\/data\/local\/tmp\/scrcpy-server-3\.3\.4$/.test(String(item))),
+        args.some((item) => /\/data\/local\/tmp\/scrcpy-server-5\.0\.1$/.test(String(item))),
     ),
-    '推 jar 应用固定文件名 scrcpy-server-3.3.4',
+    '推 jar 应用固定文件名 scrcpy-server-5.0.1',
   )
   // 启动前应清掉设备上残留的 scrcpy server（宿主崩溃留下的 app_process 会白烧 CPU）
   assert.ok(

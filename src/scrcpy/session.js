@@ -5,7 +5,7 @@
 //   2) adb forward tcp:<port> localabstract:scrcpy_<scid>
 //   3) adb shell 起 server（tunnel_forward=true / send_frame_meta=false）
 //   4) 第一路 socket 读视频：先收 1 字节 dummy；随后必须先连第二路控制 socket，
-//      server 才会在视频 socket 上发 64 字节设备名 + 4 字节 codec + 8 字节宽高
+//      server 才会在视频 socket 上发 64 字节设备名 + 4 字节 codec + 4 字节 session flags(scrcpy>=5) + 8 字节宽高
 //   5) 第二路 socket 走控制：没有 dummy，之后写 INJECT_TOUCH_EVENT
 //   scid 必须 ≤ 0x7fffffff（server 用 Integer.parseInt(scid, 16)）
 //
@@ -192,7 +192,7 @@ export class ScrcpySession extends EventEmitter {
     this.transport = options.transport || process.env.ROKID_REMOTE_SCRCPY_TRANSPORT || 'adb'
     this.tcpHost = options.tcpHost || process.env.ROKID_REMOTE_TCP_HOST || null
     this.serverJar = options.serverJar || process.env.ROKID_REMOTE_SCRCPY_SERVER || (this.transport === 'direct' ? DIRECT_SERVER_JAR : DEFAULT_SERVER_JAR)
-    this.serverVersion = options.serverVersion || process.env.ROKID_REMOTE_SCRCPY_VERSION || '3.3.4'
+    this.serverVersion = options.serverVersion || process.env.ROKID_REMOTE_SCRCPY_VERSION || '5.0.1'
     // max_size=0 表示不缩放，按目标 Display 的原生分辨率编码（眼镜屏 3840×1200）。
     // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
     this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0
@@ -450,11 +450,18 @@ export class ScrcpySession extends EventEmitter {
       this._watchControlSocket(this.control)
     }
 
-    // 3) 视频头：设备名(64) + codec(4) + 宽高(8)
+    // 3) 视频头：设备名(64) + codec(4) + session flags(4, 仅 scrcpy>=5) + 宽高(8)
     const nameBuf = await videoReader.read(64)
     this.deviceName = nameBuf.toString('utf8').replace(/\0+$/, '')
     this.codec = (await videoReader.read(4)).toString('utf8')
-    const dims = await videoReader.read(8)
+    // scrcpy 5.x 起多 4 字节 session flags（最高位 0x80000000），3.3.x 及更早直接是宽高
+    const first4 = await videoReader.read(4)
+    let dims
+    if ((first4.readUInt32BE(0) & 0x80000000) !== 0) {
+      dims = await videoReader.read(8)
+    } else {
+      dims = Buffer.concat([first4, await videoReader.read(4)])
+    }
     this.width = dims.readUInt32BE(0)
     this.height = dims.readUInt32BE(4)
 
