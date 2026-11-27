@@ -169,4 +169,13 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     ),
     '推 jar 应用固定文件名 scrcpy-server-3.3.4',
   )
+  // 启动前应清掉设备上残留的 scrcpy server（宿主崩溃留下的 app_process 会白烧 CPU）
+  assert.ok(
+    allArgs.some(
+      (args) =>
+        args.includes('shell') &&
+        args.some((item) => String(item).includes('ps -A') && String(item).includes('com.genymobile.scrcpy.Server')),
+    ),
+    '启动前应清理残留 scrcpy server',
+  )
 })

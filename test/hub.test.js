@@ -311,3 +311,39 @@ test('ScrcpyHub：会话意外结束且仍有客户端时按显示屏自动重�
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+
+test('ScrcpyHub：客户端数超过上限时踢掉最早接入的连接', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-cap-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar, maxClients: 2 })
+  const first = fakeConn()
+  const second = fakeConn()
+  const third = fakeConn()
+  try {
+    await hub.addClient('fake-serial', first, { displayId: 2 })
+    await hub.addClient('fake-serial', second, { displayId: 2 })
+    await hub.addClient('fake-serial', third, { displayId: 2 })
+
+    const endOfFirst = first.texts.map((line) => JSON.parse(line)).find((msg) => msg.type === 'end')
+    assert.ok(endOfFirst, '最早接入的客户端应收到 end 通知')
+    assert.equal(endOfFirst.reason, 'evicted')
+    assert.equal(first.closed, true, '最早接入的客户端应被关闭')
+    assert.equal(second.closed, false, '次新客户端保留')
+    assert.equal(third.closed, false, '新客户端保留')
+    assert.equal(hub.stateList()[0].clients, 2, '同一设备最多保留 2 个客户端')
+  } finally {
+    await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

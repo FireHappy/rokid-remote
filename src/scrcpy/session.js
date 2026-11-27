@@ -346,6 +346,25 @@ export class ScrcpySession extends EventEmitter {
 
     const adb = (...args) => run(this.adbBin, ['-s', this.serial, ...args])
 
+    // 宿主崩溃/被杀时 stop() 没机会跑，设备上会残留 app_process 在后台空转编码
+    // （实测见过两个 server 同时 60fps，白烧 CPU、把画面拖慢）。新会话起来前先清一遍。
+    try {
+      const stale = String(
+        await adb(
+          'shell',
+          "ps -A -o PID,ARGS 2>/dev/null | grep 'com.genymobile.scrcpy.Server' | grep -v grep | awk '{print $2}'",
+        ),
+      )
+        .split(/\s+/)
+        .filter((item) => /^\d+$/.test(item))
+      if (stale.length) {
+        this.log(`清理残留 scrcpy server：${stale.join(',')}`)
+        await adb('shell', `kill -9 ${stale.join(' ')}`).catch(() => {})
+      }
+    } catch {
+      /* 清理是尽力而为 */
+    }
+
     this.log(`push ${this.serverJar} -> ${remoteJar}`)
     await adb('push', this.serverJar, remoteJar)
     this.remoteJar = remoteJar

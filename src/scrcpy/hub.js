@@ -20,6 +20,8 @@ export class ScrcpyHub {
     this.disposed = false
     this.reconcileTimer = null
     this.reconcileMs = Number(options.reconcileMs) || RECONCILE_MS
+    // 同一设备最多 N 个客户端（页签）：多余的老连接会被踢掉，避免 N 份解码把 host/设备拖慢
+    this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 2
   }
 
   _entry(serial) {
@@ -265,6 +267,18 @@ export class ScrcpyHub {
         state: session.state,
       }),
     )
+    // 超出上限时踢掉最早接入的客户端（新窗口接管画面），避免多页签叠加解码
+    while (this.maxClients > 0 && entry.clients.size >= this.maxClients) {
+      const oldest = entry.clients.values().next().value
+      if (!oldest) break
+      entry.clients.delete(oldest)
+      try {
+        oldest.text(JSON.stringify({ type: 'end', reason: 'evicted' }))
+        oldest.close(1000, 'evicted')
+      } catch {
+        /* 对端已断 */
+      }
+    }
     entry.clients.add(conn)
     return session
   }
