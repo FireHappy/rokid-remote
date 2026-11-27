@@ -315,7 +315,10 @@ export class ScrcpySession extends EventEmitter {
     // scrcpy server 用 Integer.parseInt(scid, 16) 解析，必须落在 int31 内，
     // 否则高位为 1 的 8 位 hex 会直接抛 NumberFormatException（启动即断流）。
     this.scid = (randomBytes(4).readUInt32BE(0) & 0x7fffffff).toString(16).padStart(8, '0')
-    const remoteJar = `/data/local/tmp/scrcpy-server-${this.serverVersion}_${this.scid}`
+    // 固定文件名：老实现按 scid 命名（scrcpy-server-3.3.4_<scid>），每次会话一个文件，
+    // 一旦宿主崩溃/进程被 kill（stop 没跑到）就会在 /data/local/tmp 里漏一个，长期能堆到几千个。
+    // 固定名字后最多只有一个残留，下次会话直接覆盖；stop 时仍会清掉自己那份。
+    const remoteJar = `/data/local/tmp/scrcpy-server-${this.serverVersion}`
     this.port = await freePort()
     let tcpHost = null
     if (this.transport === 'direct') {
@@ -346,6 +349,10 @@ export class ScrcpySession extends EventEmitter {
     this.log(`push ${this.serverJar} -> ${remoteJar}`)
     await adb('push', this.serverJar, remoteJar)
     this.remoteJar = remoteJar
+    // 顺手清掉历史命名（按 scid 的旧文件）与其它版本残留：不阻塞启动，失败也无所谓。
+    adb('shell', `find /data/local/tmp -maxdepth 1 -name 'scrcpy-server-*' ! -name 'scrcpy-server-${this.serverVersion}' -delete`)
+      .then(() => {})
+      .catch(() => {})
 
     if (this.transport !== 'direct') {
       await adb('forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`)

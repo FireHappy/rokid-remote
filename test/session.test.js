@@ -159,4 +159,14 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     ),
     '停会话应删除设备端 scrcpy jar',
   )
+  // jar 用固定文件名（不再按 scid 命名），否则每次会话一个文件，崩溃/被 kill 就会漏一个，
+  // /data/local/tmp 能堆到几千个（实测 2312 个）。
+  assert.ok(
+    allArgs.some(
+      (args) =>
+        args.includes('push') &&
+        args.some((item) => /\/data\/local\/tmp\/scrcpy-server-3\.3\.4$/.test(String(item))),
+    ),
+    '推 jar 应用固定文件名 scrcpy-server-3.3.4',
+  )
 })
