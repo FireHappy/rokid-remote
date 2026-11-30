@@ -326,7 +326,15 @@ export class ScrcpySession extends EventEmitter {
       if (!tcpHost) throw new Error('scrcpy-direct-host-ip-unknown')
       // 先监听好，server 起来后会立刻连回来（顺序：video → control）
       this._directSockets = []
+      const deviceIp = String(this.serial || '').split(':')[0]
       this._directServer = net.createServer((socket) => {
+        // 只接受设备本机回连：监听在宿主 LAN 地址上，同网段其它主机也能连到这个端口
+        const remote = String(socket.remoteAddress || '').replace(/^::ffff:/, '')
+        if (deviceIp && remote && remote !== deviceIp) {
+          this.log(`direct reject peer ${remote}`)
+          socket.destroy()
+          return
+        }
         socket.setNoDelay(true)
         socket.setKeepAlive(true, 5000)
         // 兜底：从 accept 到 SocketReader / control 监听接管之前有一个空窗期，
@@ -339,7 +347,7 @@ export class ScrcpySession extends EventEmitter {
       })
       await new Promise((resolve, reject) => {
         this._directServer.once('error', reject)
-        this._directServer.listen(this.port, '0.0.0.0', resolve)
+        this._directServer.listen(this.port, tcpHost, resolve)
       })
       this.log(`direct tcp ${tcpHost}:${this.port}`)
     }
@@ -640,6 +648,18 @@ export class ScrcpySession extends EventEmitter {
     }
     this.video = null
     this.control = null
+    for (const socket of this._directSockets || []) {
+      if (socket && !socket.destroyed) socket.destroy()
+    }
+    this._directSockets = []
+    if (this._directServer) {
+      try {
+        this._directServer.close()
+      } catch {
+        /* ignore */
+      }
+      this._directServer = null
+    }
     if (this.proc) {
       try {
         this.proc.kill('SIGTERM')

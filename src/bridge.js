@@ -52,6 +52,8 @@ export const BRIDGE_TOOLS = {
   'sdk.health': { desc: '探活：返回 app/version/protocol/tools', args: {}, required: [] },
   'camera.attach': { desc: '激活相机控制器：相机挂到控制器 TSF 下（TSF 初始位姿为原点）', args: {}, required: [] },
   'camera.detach': { desc: '解除相机接管，相机还原到原父级与局部 pose', args: {}, required: [] },
+  'cursor.visible': { desc: '显示/隐藏设备端鼠标光标（SDK MouseCursorVisual）', args: { visible: 'boolean' }, required: ['visible'] },
+  'cursor.list': { desc: '列出设备端交互器与光标状态（排障用）', args: {}, required: [] },
   'camera.set_pose': {
     desc: '设置相机控制器 TSF 位姿（米 / 度）；未接管时先自动接管',
     args: { x: 'number', y: 'number', z: 'number', yaw: 'number', pitch: 'number', roll: 'number' },
@@ -112,7 +114,7 @@ function isPlainObject(value) {
  * @returns {{ok:boolean, code?:string, message?:string, args?:object}}
  */
 export function validateToolArgs(tool, args) {
-  const spec = BRIDGE_TOOLS[tool]
+  const spec = Object.hasOwn(BRIDGE_TOOLS, tool) ? BRIDGE_TOOLS[tool] : null
   if (!spec) {
     return {
       ok: false,

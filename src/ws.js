@@ -106,6 +106,7 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
   let buffered = head && head.length ? Buffer.from(head) : Buffer.alloc(0)
   let fragments = []
   let fragmentOp = 0
+  let fragmentBytes = 0
 
   const conn = {
     get closed() {
@@ -170,15 +171,27 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
         return
       }
       if (frame.opcode === OP_PING) {
-        socket.write(encodeFrame(OP_PONG, frame.payload))
+        // 控制帧必须 ≤125 字节；pong 也要走背压阈值，避免被慢客户端撑爆 socket 缓冲
+        if (frame.payload.length > 125) {
+          fail(new Error('ws-bad-control-frame'))
+          return
+        }
+        if (socket.writableLength <= 8 * 1024 * 1024) socket.write(encodeFrame(OP_PONG, frame.payload))
         continue
       }
       if (frame.opcode === OP_PONG) continue
 
       if (frame.opcode === OP_CONT) {
         fragments.push(frame.payload)
+        fragmentBytes += frame.payload.length
+        // 分片总量也必须有上限：否则客户端连发非 FIN 分片可以把宿主内存打满
+        if (fragmentBytes > MAX_MESSAGE) {
+          fail(new Error('ws-message-too-big'))
+          return
+        }
       } else {
         fragments = [frame.payload]
+        fragmentBytes = frame.payload.length
         fragmentOp = frame.opcode
       }
       if (!frame.fin) continue

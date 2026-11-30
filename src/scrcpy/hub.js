@@ -301,7 +301,7 @@ export class ScrcpyHub {
         })
         .catch((error) => {
           this.log('[scrcpy] 自动重启失败：' + (error instanceof Error ? error.message : String(error)))
-          this._scheduleRestart(entry)
+          this._scheduleRestart(entry, displayId)
         })
     }, delay)
     if (entry.restartTimer.unref) entry.restartTimer.unref()
@@ -377,7 +377,9 @@ export class ScrcpyHub {
       this.entries.delete(entry.serial)
       return true
     }
-    await this.dispose()
+    // 不带 serial：逐个停，但 hub 保持可用（dispose 会把 disposed 置 true，
+    // display 跟随、会话自动重启都会永久失效）
+    for (const key of Array.from(this.entries.keys())) await this.stop(key)
     return true
   }
 
@@ -416,10 +418,13 @@ export class ScrcpyHub {
         let data = payload
         // 新客户端从「带 SPS/PPS 的关键帧」起播（i-frame-interval=1 → 最多等 2s）
         if (key && conn.needsParams) {
-          conn.needsParams = false
-          if (params && !this._unitHasSps(payload.subarray(1))) {
-            data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
+          if (params) {
+            conn.needsParams = false
+            if (!this._unitHasSps(payload.subarray(1))) {
+              data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
+            }
           }
+          // params 还没就绪（会话没吐过 SPS/PPS）：保留 needsParams，等下一帧关键帧再补
         }
         conn.binary(data)
       } catch {

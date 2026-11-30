@@ -12,7 +12,7 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -231,17 +231,26 @@ export async function readConfig() {
   }
 }
 
-/** 合并写配置（host/port/serial/displayId 等），返回写入后的完整配置 */
-export async function writeConfig(patch) {
-  const next = { ...(await readConfig()), ...(patch || {}) }
-  const file = configPath()
-  try {
-    await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, JSON.stringify(next, null, 2) + '\n', 'utf8')
-  } catch {
-    /* 配置写不进去不能影响设备主流程 */
-  }
-  return next
+/** 合并写配置（host/port/serial/displayId 等），返回写入后的完整配置。
+ * 读改写必须串行（并发写会互相覆盖丢字段），落盘用 tmp + rename 原子替换
+ * （进程中断不会留下半截 JSON，被 readConfig 静默当成空配置）。 */
+let configWriteChain = Promise.resolve()
+export function writeConfig(patch) {
+  const task = configWriteChain.then(async () => {
+    const next = { ...(await readConfig()), ...(patch || {}) }
+    const file = configPath()
+    try {
+      await mkdir(dirname(file), { recursive: true })
+      const tmp = `${file}.tmp-${process.pid}`
+      await writeFile(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8')
+      await rename(tmp, file)
+    } catch {
+      /* 配置写不进去不能影响设备主流程 */
+    }
+    return next
+  })
+  configWriteChain = task.catch(() => {})
+  return task
 }
 
 /** serial（host:port）→ { ip, port } */

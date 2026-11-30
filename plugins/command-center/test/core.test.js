@@ -23,7 +23,7 @@ test('placeholdersOf 去重并按出现顺序', () => {
 })
 
 test('substitute 替换参数与 serial，缺失参数抛 missing-param', () => {
-  assert.equal(substitute('adb shell am start {host} {serial}', { host: '1.2.3.4' }, '99'), 'adb shell am start 1.2.3.4 99')
+  assert.equal(substitute('adb shell am start {host} {serial}', { host: '1.2.3.4' }, '99'), `adb shell am start "'1.2.3.4'" "'99'"`)
   assert.throws(
     () => substitute('adb install -r {apk_path}', {}),
     (error) => error.code === 'missing-param' && error.params[0] === 'apk_path',
@@ -31,7 +31,7 @@ test('substitute 替换参数与 serial，缺失参数抛 missing-param', () => 
 })
 
 test('insertSerial 只在 adb 且无 -s 时插入', () => {
-  assert.equal(insertSerial('adb shell getprop ro.product.model', '1.2.3.4:5555'), 'adb -s 1.2.3.4:5555 shell getprop ro.product.model')
+  assert.equal(insertSerial('adb shell getprop ro.product.model', '1.2.3.4:5555'), "adb -s '1.2.3.4:5555' shell getprop ro.product.model")
   assert.equal(insertSerial('adb -s 9.9.9.9 shell ls', '1.2.3.4:5555'), 'adb -s 9.9.9.9 shell ls')
   assert.equal(insertSerial('echo adb adb', '1.2.3.4:5555'), 'echo adb adb')
   assert.equal(insertSerial('adb shell ls', ''), 'adb shell ls')
@@ -48,8 +48,8 @@ test('normalizeCommand 补 id、字符串化参数、收敛类型', () => {
 
 test('resolveCommand 合并默认参数并按类型插 serial', () => {
   const command = normalizeCommand({ name: 't', type: 'ADB', command: 'adb shell ls {path}', params: { path: '/sdcard' } })
-  assert.equal(resolveCommand(command, {}, 'host:5555'), 'adb -s host:5555 shell ls /sdcard')
-  assert.equal(resolveCommand(command, { path: '/tmp' }, ''), 'adb shell ls /tmp')
+  assert.equal(resolveCommand(command, {}, 'host:5555'), `adb -s 'host:5555' shell ls "'/sdcard'"`)
+  assert.equal(resolveCommand(command, { path: '/tmp' }, ''), `adb shell ls "'/tmp'"`)
 })
 
 test('首次加载用种子播种并落盘', () => {

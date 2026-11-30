@@ -64,17 +64,33 @@ export function placeholdersOf(command) {
   return keys
 }
 
+/** POSIX 单引号转义：把任意值变成 shell 的一个字面 token。 */
+export function shellQuote(value) {
+  const text = String(value == null ? '' : value)
+  if (!text) return "''"
+  return "'" + text.replace(/'/g, "'\\''") + "'"
+}
+
+/** adb shell 需要二次转义：adb 把参数拼成一行交给设备 shell，必须让设备侧收到带引号的字面量。 */
+export function adbShellQuote(value) {
+  const inner = shellQuote(value)
+  return '"' + inner.replace(/(["\\$`])/g, '\\$1') + '"'
+}
+
 /** 参数替换（{k}，含特殊键 {serial}）；缺失参数抛错，避免静默跑错命令。 */
 export function substitute(command, params = {}, serial = '') {
   const missing = []
-  const text = String(command || '').replace(/\{([A-Za-z0-9_]+)\}/g, (_, key) => {
-    if (key === 'serial') return serial
+  const template = String(command || '')
+  // adb shell 的后续参数会在设备端再经一层 shell：只做本地引号不够，会被设备 shell 重新拆开
+  const quote = /^adb\b[\s\S]*?\bshell\b/.test(template) ? adbShellQuote : shellQuote
+  const text = template.replace(/\{([A-Za-z0-9_]+)\}/g, (_, key) => {
+    if (key === 'serial') return quote(serial)
     const value = params[key]
     if (value === undefined) {
       missing.push(key)
       return ''
     }
-    return String(value)
+    return quote(value)
   })
   if (missing.length > 0) {
     const error = new Error(`缺少命令参数：${missing.join(', ')}`)
@@ -91,7 +107,7 @@ export function insertSerial(text, serial) {
   if (!serial || !trimmed) return trimmed
   const parts = trimmed.split(/\s+/)
   if (parts[0] !== 'adb' || parts.includes('-s')) return trimmed
-  parts.splice(1, 0, '-s', String(serial))
+  parts.splice(1, 0, '-s', shellQuote(serial))
   return parts.join(' ')
 }
 
