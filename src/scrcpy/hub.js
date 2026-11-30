@@ -21,7 +21,8 @@ export class ScrcpyHub {
     this.reconcileTimer = null
     this.reconcileMs = Number(options.reconcileMs) || RECONCILE_MS
     // 同一设备最多 N 个客户端（页签）：多余的老连接会被踢掉，避免 N 份解码把 host/设备拖慢
-    this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 4
+    // 默认不限（0）：多窗口各自解码，收益是永不互踢；需要限流时显式传 maxClients 或 ROKID_REMOTE_MAX_CLIENTS
+    this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 0
   }
 
   _entry(serial) {
