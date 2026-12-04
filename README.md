@@ -4,7 +4,7 @@
 
 > 看见空间、控制视角、驱动交互。
 
-当前版本 **1.0.0**，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **1.1.0**，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 能力
 

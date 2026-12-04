@@ -3,6 +3,35 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-05
+
+稳定性与画面质量版本：修掉三类「越用越差」的问题（端口/forward 泄漏、残留编码器堆积、解码队列卡死），补延迟仪表。
+
+### Added
+
+- 延迟 HUD：喂帧→上屏 p50/p95、实时帧率、丢帧数，先有数再优化。
+- 面板「重置画面」按钮：重连并清空解码状态。
+- 解码卡死取证：记录解码器错误事件与卡住前 60 帧帧头，快照到 `window.__rokidRemoteStall`。
+- 使用手册 `docs/`（面板操作 / `/remote` 接口 / 桥工具 / 自动化 / 排障）。
+
+### Changed
+
+- scrcpy server 升级到 5.0.1（direct TCP 补丁移植、视频头 session flags 兼容）。
+- 默认码率 4Mbps → 12Mbps：画面一动就糊的问题（每会话仍可传 `bitRate` 覆盖）。
+- 客户端上限默认改为不限（多窗口不再互踢），需要限流时用 `ROKID_REMOTE_MAX_CLIENTS`。
+- 面板画布固定铺满显示（`width:100%`），去掉 1:1/适配 开关。
+
+### Fixed
+
+- 会话异常结束不释放直连监听与 `adb forward`，导致每次重连残留一个端口（长时间运行后撞端口/连不上）。
+- 残留 server 清理取错列（`ps` 第 2 列当作 PID），设备上堆积多个编码器；同时补清残留 forward，stopped 会话客户端自动重连。
+- 断线自动重连补全：握手/end 超时兜底、重连代际守卫、离线 3s 轮询。
+- 桥断开时 waiter 缺少 reject，未捕获异常会拖崩宿主进程。
+- 解码队列持续积压 3 秒自动重建解码器并等关键帧；长时间运行在关键帧处重建（20 分钟/大量丢帧触发），画布 `alpha:false` 防止帧间混合。
+- 设备端 jar 改固定文件名，避免 `/data/local/tmp` 堆积历史 scid 文件。
+- direct 传输 control socket 补 `error` 监听（read ETIMEDOUT 会拖崩 DSH host）。
+- `onLostPointerCapture` 未定义导致侧栏报错；首轮 review 加固（direct 收尾与对端校验、指针捕获释放、配置原子串行写、命令中心参数转义、WS 分片上限）。
+
 ## [1.0.0] - 2026-11-25
 
 首个正式版本：Orbit UXR 全量改名 Rokid Remote，投屏/交互/相机接管/设备管理形成闭环。
