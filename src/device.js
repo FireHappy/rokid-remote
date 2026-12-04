@@ -321,7 +321,24 @@ export async function disconnect(serial) {
 
 /** 截屏 PNG Buffer */
 export async function screencap(serial) {
-  return adbRaw(['exec-out', 'screencap', '-p'], { serial, buffer: true, timeout: 15000 })
+  const raw = await adbRaw(['exec-out', 'screencap', '-p'], { serial, buffer: true, timeout: 15000 })
+  return stripBinaryPrefix(raw)
+}
+
+/**
+ * 多 display 设备上 `screencap -p` 会先打印一段 `[Warning] Multiple displays ...`
+ * 文本再输出 PNG；直接当 PNG 返回会让前端拿到坏图。这里按文件签名截掉文本前缀。
+ */
+export function stripBinaryPrefix(buf) {
+  if (!Buffer.isBuffer(buf)) return buf
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const i = buf.indexOf(png)
+  if (i > 0) return buf.subarray(i)
+  if (i === 0) return buf
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff])
+  const j = buf.indexOf(jpeg)
+  if (j > 0) return buf.subarray(j)
+  return buf
 }
 
 /** 设备屏幕尺寸 */

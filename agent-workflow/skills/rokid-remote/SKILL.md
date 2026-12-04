@@ -110,7 +110,17 @@ cookie 由 `~/.dsh/.credentials.yaml` 的 `client-connection/browser-session` se
 node agent-workflow/skills/rokid-remote/scripts/probe.mjs <GUI端口>
 ```
 
-### 5.3 抓眼镜屏真实画面 + OCR 定位按钮
+### 5.3 端到端冒烟（改完必跑）
+
+```sh
+node agent-workflow/skills/rokid-remote/scripts/smoke.mjs <GUI端口>            # 只读体检（复用现有会话）
+node agent-workflow/skills/rokid-remote/scripts/smoke.mjs <GUI端口> --fresh    # 从零起流（会打断当前面板）
+node agent-workflow/skills/rokid-remote/scripts/smoke.mjs <GUI端口> --concurrent  # 两个客户端并发接入，验「只起一个会话/一个 server」
+```
+
+覆盖：鉴权 → 设备/display → config 到达时间 → 帧率/关键帧 → 服务端会话/transport → 截屏 → 桥 →（可选）并发不互踢。退出码非 0 即失败，桥不可达算 skip。
+
+### 5.4 抓眼镜屏真实画面 + OCR 定位按钮
 
 ```sh
 # 取 display token（id 不是 screencap 的 -d 参数）
@@ -163,7 +173,7 @@ ws.onmessage = (ev) => console.log(ev.data)
 
 ```sh
 node --check lib/index.js && node --check lib/client.js && node --check src/device.js && node --check src/bridge.js
-node --test "test/*.test.js"        # 44/44
+node --test "test/*.test.js"        # 50/50
 ./agent-workflow/check_workflow.sh  # 账本/框架校验
 ```
 

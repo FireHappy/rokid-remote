@@ -226,3 +226,15 @@ test('connect：adb 输出 failed to connect 时判失败且不写配置', async
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('stripBinaryPrefix：截掉 screencap 的 [Warning] 文本前缀', async () => {
+  const { stripBinaryPrefix } = await import('../src/device.js')
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+  const prefixed = Buffer.concat([
+    Buffer.from('[Warning] Multiple displays were found, but no display id was specified!\n'),
+    png,
+  ])
+  assert.deepEqual(stripBinaryPrefix(prefixed), png)
+  assert.deepEqual(stripBinaryPrefix(png), png)
+  assert.deepEqual(stripBinaryPrefix(Buffer.from('garbage')), Buffer.from('garbage'))
+})
