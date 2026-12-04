@@ -165,9 +165,15 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     allArgs.some(
       (args) =>
         args.includes('push') &&
-        args.some((item) => /\/data\/local\/tmp\/scrcpy-server-5\.0\.1$/.test(String(item))),
+        args.some((item) => /\/data\/local\/tmp\/scrcpy-server-5\.0\.1(?:\.tmp-[0-9a-f]+)?$/.test(String(item))),
     ),
-    '推 jar 应用固定文件名 scrcpy-server-5.0.1',
+    '推 jar 应用固定文件名 scrcpy-server-5.0.1（先写临时文件）',
+  )
+  assert.ok(
+    allArgs.some(
+      (args) => args.includes('shell') && args.includes('mv') && args.includes('-f'),
+    ),
+    '推完 jar 应原子 mv 到最终文件名，避免截断正在使用的 jar',
   )
   // 启动前应清掉设备上残留的 scrcpy server（宿主崩溃留下的 app_process 会白烧 CPU）
   assert.ok(

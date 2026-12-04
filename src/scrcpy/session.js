@@ -394,8 +394,17 @@ export class ScrcpySession extends EventEmitter {
       /* 清理是尽力而为 */
     }
 
+    // 原子推送：先写临时文件再 mv。直接覆盖目标文件会 truncate+write，
+    // 若此时另一个 app_process 正在启动并读取该 jar，会 ClassNotFoundException/abort。
+    const stagingJar = `${remoteJar}.tmp-${this.scid}`
     this.log(`push ${this.serverJar} -> ${remoteJar}`)
-    await adb('push', this.serverJar, remoteJar)
+    await adb('push', this.serverJar, stagingJar)
+    try {
+      await adb('shell', 'mv', '-f', stagingJar, remoteJar)
+    } catch (error) {
+      await adb('shell', 'rm', '-f', stagingJar).catch(() => {})
+      throw error
+    }
     this.remoteJar = remoteJar
     // 顺手清掉历史命名（按 scid 的旧文件）与其它版本残留：不阻塞启动，失败也无所谓。
     adb('shell', `find /data/local/tmp -maxdepth 1 -name 'scrcpy-server-*' ! -name 'scrcpy-server-${this.serverVersion}' -delete`)

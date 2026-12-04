@@ -347,3 +347,36 @@ test('ScrcpyHub：客户端数超过上限时踢掉最早接入的连接', async
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('ScrcpyHub：并发 ensure 只启动一个会话（防互杀 / 截断 jar）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-lock-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const argvFile = path.join(dir, 'argv.jsonl')
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: argvFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar, resolveDisplayId: () => 2 })
+  try {
+    const [a, b] = await Promise.all([
+      hub.ensure('fake-serial', { displayId: 2 }),
+      hub.ensure('fake-serial', { displayId: 2 }),
+    ])
+    assert.equal(a, b, '并发 ensure 必须复用同一个会话')
+    assert.equal(a.running, true, '会话应已启动')
+    const spawns = readFileSync(argvFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .filter((line) => line.includes('CLASSPATH=') && line.includes('app_process')).length
+    assert.equal(spawns, 1, '并发 ensure 只允许启动一次 app_process')
+  } finally {
+    await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

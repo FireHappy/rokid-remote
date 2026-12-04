@@ -33,6 +33,7 @@ export class ScrcpyHub {
         session: null,
         clients: new Set(),
         pending: null,
+        chain: null,
         idleTimer: null,
         frames: 0,
         displayStreak: 0,
@@ -84,9 +85,21 @@ export class ScrcpyHub {
     return false
   }
 
-  /** 取得（必要时启动）某设备的会话 */
-  async ensure(serial, overrides = {}) {
+  /**
+   * 取得（必要时启动）某设备的会话；同一设备的调用串行化。
+   * 并发 ensure（多个面板同时重连）如果各自起会话：后一个的「清理残留 server」
+   * 会 kill 掉先一个（exit 137），两次 push 还会截断同一个 jar，server 启动时
+   * ClassNotFoundException / abort（exit 134），表现就是反复重连。
+   */
+  ensure(serial, overrides = {}) {
     const entry = this._entry(serial)
+    const run = () => this._ensureOnce(entry, serial, overrides)
+    const next = entry.chain ? entry.chain.then(run, run) : run()
+    entry.chain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  async _ensureOnce(entry, serial, overrides = {}) {
     const explicitDisplay =
       Number.isInteger(overrides.displayId) && overrides.displayId >= 0 ? overrides.displayId : null
     // 即使调用方显式给了 displayId，也要解析一次屏幕列表：裁剪参数（crop）靠屏幕尺寸决定。
@@ -118,11 +131,6 @@ export class ScrcpyHub {
       this.log('[scrcpy] 释放已结束的旧会话（released stale session）')
       await previous.stop().catch(() => {})
     }
-    if (entry.pending) {
-      await entry.pending.catch(() => {})
-      return this.ensure(serial, overrides)
-    }
-
     let transport = this.options.transport || 'adb'
     if (typeof this.options.resolveTransport === 'function') {
       try {
@@ -175,15 +183,12 @@ export class ScrcpyHub {
 
     entry.session = session
     entry.frames = 0
-    entry.pending = session.start()
     try {
-      await entry.pending
+      await session.start()
       return session
     } catch (error) {
       if (entry.session === session) entry.session = null
       throw error
-    } finally {
-      entry.pending = null
     }
   }
 
