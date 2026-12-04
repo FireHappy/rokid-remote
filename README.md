@@ -67,7 +67,7 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 | `ROKID_REMOTE_BRIDGE_REMOTE_PORT` | 设备侧桥端口（forward 目标） | 与本地端口相同 |
 | `ROKID_REMOTE_BRIDGE_HOST` | 桥地址 | `127.0.0.1` |
 | `ROKID_REMOTE_MAX_SIZE` | scrcpy 视频长边像素上限（0=原生分辨率） | `0` |
-| `ROKID_REMOTE_BIT_RATE` | 视频码率（bps） | `4000000` |
+| `ROKID_REMOTE_BIT_RATE` | 视频码率（bps） | `12000000` |
 | `ROKID_REMOTE_MAX_FPS` | 帧率上限 | `60` |
 | `ROKID_REMOTE_SCRCPY_TRANSPORT` | scrcpy 传输方式：`adb` / `direct` | 读 config 的 `scrcpyTransport`，再回退 `adb` |
 | `ROKID_REMOTE_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server`（direct 模式用 `vendor/scrcpy-server-direct`） |

@@ -196,7 +196,8 @@ export class ScrcpySession extends EventEmitter {
     // max_size=0 表示不缩放，按目标 Display 的原生分辨率编码（眼镜屏 3840×1200）。
     // 默认缩到 1280 会把眼镜的立体画面压成一条细缝，看起来像黑屏，所以默认不缩放。
     this.maxSize = Number.isInteger(options.maxSize) && options.maxSize > 0 ? options.maxSize : 0
-    this.bitRate = options.bitRate || 4_000_000
+    // 4Mbps 对 1920×1200@60 明显不够：画面一动就被量化得发糊。默认 12Mbps（面板每会话也按 12Mbps 传参）。
+    this.bitRate = options.bitRate || 12_000_000
     // 眼镜屏是 60Hz：编码器实测能稳定吐 ~57fps；默认跟屏幕刷新率对齐，
     // 帧量化从 33ms 降到 17ms，指针拖动的"跟手"程度明显更好。
     this.maxFps = options.maxFps || 60
