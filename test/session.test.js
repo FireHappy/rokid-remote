@@ -187,3 +187,28 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     '清理残留 server 时 kill 应使用 ps 输出的 PID 列',
   )
 })
+
+test('意外结束会释放直连监听端口（回归：重连换端口后旧端口泄漏）', async () => {
+  const net = await import('node:net')
+  const session = new ScrcpySession({
+    serial: '127.0.0.1:5555',
+    adbBin: '/usr/bin/true',
+    serverJar,
+    transport: 'direct',
+    tcpHost: '127.0.0.1',
+    log: () => {},
+  })
+  const server = net.createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  session._directServer = server
+  session.port = server.address().port
+  const port = session.port
+  await session._releaseTransport()
+  assert.equal(session._directServer, null, '监听句柄应被清空')
+  // 端口必须能立即重新绑定，否则说明旧监听仍在 LISTEN
+  await new Promise((resolve, reject) => {
+    const probe = net.createServer()
+    probe.once('error', reject)
+    probe.listen(port, '127.0.0.1', () => probe.close(resolve))
+  })
+})

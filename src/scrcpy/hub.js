@@ -110,6 +110,14 @@ export class ScrcpyHub {
         return entry.session
       }
     }
+    // 已结束（server 被杀 / 视频断开）的旧会话必须先释放监听端口与 forward，
+    // 否则新会话换端口重连后，旧端口一直 LISTEN，越积越多（长期耗尽描述符、偶发撞端口）。
+    if (entry.session) {
+      const previous = entry.session
+      entry.session = null
+      this.log('[scrcpy] 释放已结束的旧会话（released stale session）')
+      await previous.stop().catch(() => {})
+    }
     if (entry.pending) {
       await entry.pending.catch(() => {})
       return this.ensure(serial, overrides)

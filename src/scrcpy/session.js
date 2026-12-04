@@ -310,6 +310,9 @@ export class ScrcpySession extends EventEmitter {
   }
 
   async _start() {
+    // 同一实例重试（direct 失败回退 adb、或外部再次 start）时，先释放上一次的监听端口与 forward，
+    // 否则旧 server 句柄会一直 LISTEN，重连换端口后越积越多（长期耗尽端口/描述符）。
+    if (this._directServer || this.proc) await this._releaseTransport()
     const serverJar = await readFile(this.serverJar).catch(() => null)
     if (!serverJar) throw new Error('scrcpy-server-jar-missing: ' + this.serverJar)
 
@@ -505,6 +508,7 @@ export class ScrcpySession extends EventEmitter {
     this.video.on('error', (error) => this.emit('error', error))
     this.video.on('close', () => {
       this.running = false
+      this._releaseTransport().catch(() => {})
       this.emit('end', { reason: 'video-closed' })
     })
     this.log(`scrcpy 已连接 ${this.serial} ${this.width}x${this.height} codec=${this.codec}`)
@@ -568,7 +572,11 @@ export class ScrcpySession extends EventEmitter {
       if (this.running) this.emit('error', error)
     })
     socket.on('close', () => {
-      if (this.running) this.emit('end', { reason: 'control-closed' })
+      if (this.running) {
+        this.running = false
+        this._releaseTransport().catch(() => {})
+        this.emit('end', { reason: 'control-closed' })
+      }
     })
   }
 
@@ -654,9 +662,12 @@ export class ScrcpySession extends EventEmitter {
     return this.touch(ACTION_UP, point)
   }
 
-  async stop({ silent = false } = {}) {
-    const wasRunning = this.running
-    this.running = false
+  /**
+   * 释放本会话占用的全部传输资源（幂等）：video/control socket、直连监听端口、
+   * adb forward、设备端残留 jar 与进程。会话异常结束（video/control 被断）时也走这里，
+   * 否则旧监听端口会一直处于 LISTEN，重连换端口后不断堆积。
+   */
+  async _releaseTransport() {
     const closes = []
     for (const socket of [this.video, this.control]) {
       if (socket && !socket.destroyed) {
@@ -670,13 +681,19 @@ export class ScrcpySession extends EventEmitter {
       if (socket && !socket.destroyed) socket.destroy()
     }
     this._directSockets = []
-    if (this._directServer) {
-      try {
-        this._directServer.close()
-      } catch {
-        /* ignore */
-      }
-      this._directServer = null
+    const server = this._directServer
+    this._directServer = null
+    if (server) {
+      // close() 只是停止接受新连接，要等回调才真正释放监听句柄
+      closes.push(
+        new Promise((resolve) => {
+          try {
+            server.close(() => resolve())
+          } catch {
+            resolve()
+          }
+        }),
+      )
     }
     if (this.proc) {
       try {
@@ -686,7 +703,7 @@ export class ScrcpySession extends EventEmitter {
       }
       this.proc = null
     }
-    if (this.scid && this.port) {
+    if (this.port) {
       await run(this.adbBin, ['-s', this.serial, 'forward', '--remove', `tcp:${this.port}`]).catch(() => {})
     }
     // cleanup=false 时 server 不会自己删 jar：会话结束就清掉，别让 /data/local/tmp 越堆越多
@@ -694,11 +711,17 @@ export class ScrcpySession extends EventEmitter {
       await run(this.adbBin, ['-s', this.serial, 'shell', 'rm', '-f', this.remoteJar]).catch(() => {})
       this.remoteJar = null
     }
+    await Promise.all(closes).catch(() => {})
+  }
+
+  async stop({ silent = false } = {}) {
+    const wasRunning = this.running
+    this.running = false
+    await this._releaseTransport()
     this.parser = new H264AccessUnitParser()
     this.metaBuf = Buffer.alloc(0)
     this.sps = null
     this.pps = null
-    await Promise.all(closes).catch(() => {})
     if (wasRunning && !silent) this.emit('end', { reason: 'stopped' })
     return this
   }
