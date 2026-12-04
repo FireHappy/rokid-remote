@@ -143,6 +143,12 @@ const main = () => {
   }
 
   if (command === 'shell') {
+    // 清理残留 server 的 ps 探测（必须先于 app_process 分支，否则会被当成起流命令）
+    if (shellLine.includes("grep 'com.genymobile.scrcpy.Server'")) {
+      return ok(
+        '4321 sh -c CLASSPATH=/data/local/tmp/scrcpy-server-5.0.1 app_process / com.genymobile.scrcpy.Server 5.0.1 tunnel_forward=false\n',
+      )
+    }
     if (shellLine.includes('app_process')) {
       const { port } = JSON.parse(readFileSync(state, 'utf8'))
       if (!port) {

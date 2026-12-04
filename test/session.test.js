@@ -178,4 +178,12 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     ),
     '启动前应清理残留 scrcpy server',
   )
+  // 清理必须真的拿到 PID 列（ps -A -o PID,ARGS 的第 1 列），否则 kill 静默失效
+  assert.ok(
+    allArgs.some(
+      (args) =>
+        args.includes('shell') && args.some((item) => String(item).trim().startsWith('kill -9 4321')),
+    ),
+    '清理残留 server 时 kill 应使用 ps 输出的 PID 列',
+  )
 })

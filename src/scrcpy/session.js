@@ -361,7 +361,9 @@ export class ScrcpySession extends EventEmitter {
       const stale = String(
         await adb(
           'shell',
-          "ps -A -o PID,ARGS 2>/dev/null | grep 'com.genymobile.scrcpy.Server' | grep -v grep | awk '{print $2}'",
+          // 注意：取第 1 列 PID。取第 2 列会拿到 "sh"/"app_process" 这类参数名，
+          // 过滤数字后什么也不剩 → 清理永远静默失效（2026-12-04 实测设备上堆了 3 个 server）。
+          "ps -A -o PID,ARGS 2>/dev/null | grep 'com.genymobile.scrcpy.Server' | grep -v grep | awk '{print $1}'",
         ),
       )
         .split(/\s+/)
@@ -369,6 +371,21 @@ export class ScrcpySession extends EventEmitter {
       if (stale.length) {
         this.log(`清理残留 scrcpy server：${stale.join(',')}`)
         await adb('shell', `kill -9 ${stale.join(' ')}`).catch(() => {})
+      }
+    } catch {
+      /* 清理是尽力而为 */
+    }
+
+    // 宿主崩溃还会留下 adb 模式的 forward（localabstract:scrcpy_*），一并清掉；
+    // 只动 scrcpy 自己的转发，不碰 47654 桥。
+    try {
+      const forwardList = String(await adb('forward', '--list'))
+      for (const line of forwardList.split('\n')) {
+        const parts = line.trim().split(/\s+/)
+        if (parts.length < 3) continue
+        if (!parts[1].startsWith('tcp:') || !parts[2].startsWith('localabstract:scrcpy_')) continue
+        this.log(`清理残留 forward：${parts[1]}`)
+        await adb('forward', '--remove', parts[1]).catch(() => {})
       }
     } catch {
       /* 清理是尽力而为 */
