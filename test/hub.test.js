@@ -380,3 +380,42 @@ test('ScrcpyHub：并发 ensure 只启动一个会话（防互杀 / 截断 jar�
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('ScrcpyHub：已有客户端在流中途的关键帧也补 SPS/PPS（解码器重建可恢复）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar })
+  const client = fakeConn()
+  try {
+    await hub.addClient('fake-serial', client, { displayId: 2 })
+    // 等流中途的关键帧（fixture 每第 3 帧一个 IDR，且只有首帧带参数集）
+    await waitFor(() => client.frames.filter((frame) => frame[0] === 1).length >= 2, 6000, '收到至少两个关键帧')
+    const keys = client.frames.filter((frame) => frame[0] === 1)
+    const nalTypes = (buf) => {
+      const types = []
+      for (let i = 0; i + 4 < buf.length; i += 1) {
+        if (buf[i] === 0 && buf[i + 1] === 0 && buf[i + 2] === 1) types.push(buf[i + 3] & 0x1f)
+      }
+      return types
+    }
+    for (const frame of keys) {
+      const types = nalTypes(frame)
+      assert.ok(types.includes(7), '流中途的关键帧也必须带 SPS')
+      assert.ok(types.includes(8), '流中途的关键帧也必须带 PPS')
+    }
+  } finally {
+    await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})

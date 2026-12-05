@@ -431,14 +431,12 @@ export class ScrcpyHub {
         }
         let data = payload
         // 新客户端从「带 SPS/PPS 的关键帧」起播（i-frame-interval=1 → 最多等 2s）
-        if (key && conn.needsParams) {
-          if (params) {
-            conn.needsParams = false
-            if (!this._unitHasSps(payload.subarray(1))) {
-              data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
-            }
-          }
-          // params 还没就绪（会话没吐过 SPS/PPS）：保留 needsParams，等下一帧关键帧再补
+        // 关键帧一律补 SPS/PPS（不只给新客户端）：scrcpy 只在流开头发一次参数集，
+        // 解码器长跑后出错重建时若关键帧不带 SPS，就再也起不来（HUD 冻结、画面定格）。
+        // 参数集只有几十字节，每个关键帧重复带的成本可忽略。
+        if (key && params && !this._unitHasSps(payload.subarray(1))) {
+          conn.needsParams = false
+          data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
         }
         conn.binary(data)
       } catch {
