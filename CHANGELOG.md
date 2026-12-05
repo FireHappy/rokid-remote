@@ -3,6 +3,19 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-05
+
+热修复：多面板并发重连互杀、截屏坏图。
+
+### Added
+
+- 端到端冒烟脚本 `agent-workflow/skills/rokid-remote/scripts/smoke.mjs`：设备/开流/config 耗时/帧率/关键帧/会话/截屏/桥一条命令验收，`--concurrent` 验证并发接入。
+
+### Fixed
+
+- 多面板同时重连时 `ensure()` 并发起会话：后启动的「清理残留 server」会 `kill -9` 前一个（exit 137），两次 push 又截断同一个 jar（`ClassNotFoundException` / abort 134），表现为「一直在重连」。改为同设备串行 `ensure` + jar 原子推送（临时文件 + `mv -f`）。
+- 截屏接口在多显示设备上把 `screencap` 的 `[Warning]` 文本连同 PNG 一起返回，前端拿到坏图；现在按文件签名截掉文本前缀。
+
 ## [1.1.0] - 2026-12-05
 
 稳定性与画面质量版本：修掉三类「越用越差」的问题（端口/forward 泄漏、残留编码器堆积、解码队列卡死），补延迟仪表。
