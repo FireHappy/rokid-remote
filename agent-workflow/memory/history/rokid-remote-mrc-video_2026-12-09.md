@@ -31,3 +31,9 @@ adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL -f 0x01000000 --ez s
 
 ## 待验证
 重启 DSH 后：面板切 MRC·Rgb → 自动起流 → 画面出现 → 切回 scrcpy 自动停流。
+
+## 端到端验证（2026-12-09 12:02，GUI 49216，浏览器实测）
+- 面板「显示」下拉已含 `MRC · Rgb` / `MRC · Gray` / `SCRCPY · Display N`（client 已热更新，无需重启 host）。
+- 选 `MRC · Rgb`：面板自动 POST /remote/mrc/start → MRC 0.4s 内 connected（1920×1200@30），iframe `http://192.168.3.102:18080/video` 挂载；截图裁剪 iframe 区域 mean 44.2 / std 32.6 / 18321 色 → 真实画面。
+- 切回 `SCRCPY · Display 0`：scrcpy 会话 5dc56fe8（direct，1080×1920）起流；MRC 侧 stop 被面板/查看器回收（已知限制，切走时由客户端发 stop，producer/viewer 活跃时可能被拉回）。
+- 未再出现「独立窗口」弹窗逻辑。
