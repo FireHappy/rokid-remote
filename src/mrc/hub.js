@@ -57,6 +57,12 @@ export class MrcHub {
     return entry
   }
 
+  /** 面板主动请求新关键帧（前端解码积压、跳过 delta 后立即要 IDR） */
+  requestKeyframe(serial) {
+    const entry = this.entries.get(serial)
+    if (entry) this._requestKeyframe(entry)
+  }
+
   /** 最后一个客户端离开后进入宽限期；期内有窗口回来则直接复用上游 */
   unsubscribe(serial, conn, reason = '') {
     const entry = this.entries.get(serial)

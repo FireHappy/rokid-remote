@@ -169,3 +169,14 @@ test('hub: 窗口隐藏关闭（reason=hidden）立即释放上游，不等宽�
   assert.equal(hub.entries.has('serial-1'), false, 'entry 立即移除')
   await hub.dispose()
 })
+
+test('hub: requestKeyframe(serial) 让面板显式请求新 IDR', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  hub.requestKeyframe('serial-1')
+  assert.equal(upstreams[0].keyframeRequests, 1)
+  hub.requestKeyframe('unknown-serial') // 未知 serial 静默忽略
+  await hub.dispose()
+})
