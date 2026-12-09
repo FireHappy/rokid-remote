@@ -8,6 +8,7 @@
 ### Fixed
 
 - MRC 本地流（面板 WS 路径）在 DSH 桌面壳（`dsh-app://`）下用 `location.host` 拼 URL，得到非法地址导致 WS 连不上、自动回退内嵌播放页，多窗口时与设备侧 MRC server 的 iframe viewer 互抢（日志表现为每几秒一次 `reason=page-load` + `Viewer takeover`）→ 表现为 MRC 画面"不断重连"。改为与 scrcpy 流/控制通道一致走 `streamOrigin()`（优先 `__DSH_TRANSPORT__.streamBaseUrl`）。
+- 多窗口互抢 MRC：同一设备开多个面板窗口时，设备端单 viewer 被反复 `Viewer takeover`，表现为画面每几秒断一次。现在只有**可见且聚焦**的窗口持有 MRC 流并解码：失焦的可见窗口显示「窗口未激活，切到本窗口继续播放」，隐藏窗口显示「窗口未显示，已暂停 MRC 播放」且释放 WS/iframe。切焦点时旧窗口关闭 WS、新窗口重连，宿主 hub 在 90s 宽限内复用上游，设备端不重建编码、不触发 takeover；窗口隐藏/失焦不再向设备广播 `stop`，避免误杀另一窗口正在用的流。
 
 ## [1.2.0] - 2026-12-09
 
