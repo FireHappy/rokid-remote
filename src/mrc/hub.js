@@ -13,6 +13,9 @@ export class MrcHub {
     this.log = opts.log ?? (() => {})
     this.graceMs = Number(opts.graceMs ?? process.env.ROKID_REMOTE_MRC_GRACE_MS ?? DEFAULT_GRACE_MS)
     this.retryMs = Number(opts.retryMs ?? 3_000)
+    // 周期性 PLI 兜底：设备→宿主的 WebRTC 丢包/降级时，H.264 会一直花屏到下一个自然 IDR；
+    // 定期请求新 IDR 让画面几秒内自愈（0 = 关闭）。
+    this.keepaliveMs = Number(opts.keepaliveMs ?? process.env.ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS ?? 5_000)
     this.resolveBase = opts.resolveBase ?? (() => null)
     this.createUpstream = opts.createUpstream ?? ((base) => new MrcUpstream({ base, log: this.log }))
     this.entries = new Map()
@@ -100,6 +103,7 @@ export class MrcHub {
       clients: new Set(),
       releaseTimer: null,
       retryTimer: null,
+      keepaliveTimer: null,
       retryCount: 0,
     }
   }
@@ -189,6 +193,10 @@ export class MrcHub {
 
   async _release(entry) {
     this.entries.delete(entry.serial)
+    if (entry.keepaliveTimer) {
+      clearInterval(entry.keepaliveTimer)
+      entry.keepaliveTimer = null
+    }
     entry.state = 'closed'
     entry.pendingKey = null
     entry.lastConfig = null
@@ -205,6 +213,15 @@ export class MrcHub {
     entry.clients.clear()
     if (upstream) await upstream.stop().catch(() => {})
     this.log(`[mrc-hub] released serial=${entry.serial}`)
+  }
+
+  _armKeepalive(entry) {
+    if (this.keepaliveMs <= 0 || entry.keepaliveTimer || this.disposed) return
+    entry.keepaliveTimer = setInterval(() => {
+      if (this.disposed || !this.entries.has(entry.serial) || !entry.clients.size) return
+      if (entry.upstream && entry.upstream.state === 'connected') this._requestKeyframe(entry)
+    }, this.keepaliveMs)
+    entry.keepaliveTimer.unref?.()
   }
 
   _clearTimer(entry) {
