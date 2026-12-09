@@ -124,7 +124,7 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项，用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
 
 - 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）。
-- 画面：面板内嵌 `http://<设备IP>:18080/video`（纯视频页：无 UI、无黑边），MRC 服务端自己编码/合层，不经过 scrcpy 的虚拟屏采集。
+- 画面：面板内嵌 `http://<设备IP>:18080/video`（纯视频页：无 UI、无黑边），MRC 服务端自己编码/合层，不经过 scrcpy 的虚拟屏采集。面板侧通过同源反代 `GET /remote/mrc/viewer` 加载该页（端点已改写、SSE 关闭走轮询），因此右下角与 scrcpy 一致提供 **重置 / 截屏 / 录屏**；状态行显示 `MRC · Gray · 1920×1200` 这样的分辨率。
 - 停流：切回 scrcpy 或关闭页签时发 `--ez start false`；`/status` 里可看到 `state/width/height/strategy`。
 - 前提：设备上的 MRC Server 需包含 release 版 `CAST_CONTROL` 广播接收器与 `/video` 路由（1.5.x 起，见 MRC 仓库 `feat/mrc-video-only`）；不满足时下拉会显示「MRC 画面不可用」并保留 scrcpy 路径。
 
