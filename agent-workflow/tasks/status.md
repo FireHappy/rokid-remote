@@ -11,6 +11,7 @@
 | dev | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | dev | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | dev | DEV-013 | P2 | active | lead | MRC 多窗口共享（宿主汇聚：WebRTC 上游 → Annex-B → 本地 WS 扇出） |
+| docs | DOCS-001 | P2 | active | lead | MRC 多窗口共享投屏 · 开发设计文档 |
 
 ## 等人拍板
 
@@ -38,5 +39,5 @@
 | dev | DEV-005 | P0 | 修复投屏黑屏：WebCodecs codec 字符串不合法 | 2026-11-23 |
 | dev | DEV-007 | P0 | 修复投屏黑屏：Display 动态跟随（3840×1200 眼镜屏）+ 原生分辨率 + 中途加入无关键帧 | 2026-11-23 |
 
-*最后更新：2026-12-09 15:29*
+*最后更新：2026-12-09 15:38*
 <!-- awf:status:end -->
