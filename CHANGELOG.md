@@ -3,7 +3,9 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.2.0] - 2026-12-09
+
+MRC 视频源与面板打磨版本：接入设备端 MRC 投屏源，改进面板浮层与侧栏图标，修复长时间投屏定格与 MRC 启动时序问题。
 
 ### Added
 
@@ -11,10 +13,28 @@
 - MRC 画面与 scrcpy 对齐：右下角悬浮 **重置 / 截屏 / 录屏**（无 1:1），截屏出 PNG、录屏出 WebM（8 Mbps、30fps）。实现方式：新增同源反代 `GET /remote/mrc/viewer`（抓设备 `/video`，改写 `/status`、`/offer` 端点前缀并关闭 SSE，页面自带 500ms 轮询兜底）+ `GET /remote/mrc/viewer/status`、`POST /remote/mrc/viewer/offer` 透传，使 iframe 与面板同源，可从 `contentDocument` 取 `<video>` 绘制到 Canvas 截图/录制。
 - MRC 投屏开关合并为同一个按钮：画面右下角在实时时显示 `⏹ 停止投屏`，停止后同一位置变 `▶ 启动投屏`，不再在下方单独出现启动按钮。
 - 「显示」下拉的 MRC 选项带分辨率：`MRC · Rgb · 1920×1200`、`MRC · Gray · 1920×1200`（非 MRC 来源时每 10 秒轻量查一次 MRC 状态填值；查不到则保持原样）。
+- 面板浮层按钮改用内联 SVG 图标（重置/截屏/录屏/启停），不再依赖字体字形。
+- 侧栏入口图标：右侧页签显示 Rokid Remote 眼镜 SVG 图标。
+- 画面支持 **1:1（原始像素）/ 适配窗口** 切换；1:1 时窗口较窄可横向滚动查看完整画布，避免缩放涂抹。
+- 新增《MRC 多窗口共享（单路上游 + 本地扇出）》设计文档 `docs/mrc-multiwindow-fanout-design.md`（DOCS-001）。
 
 ### Changed
 
 - 显示下拉由「Display id 列表」改为来源列表：`MRC · Rgb`、`MRC · Gray`、`SCRCPY · Display <id>（眼镜）`。
+- 面板浮层图标尺寸统一为 10px 并垂直居中；录屏中按钮红色高亮并显示 `00:xx` 计时。
+- MRC 切换来源（Rgb ↔ Gray）不再打断进行中的流：3 秒内同一 serial 不重复广播，首帧超时自动重试；切换窗口空隙缩短。
+- MRC 启动/停止时序收紧：先停旧流再起新流，避免设备端 producer 竞争；启动失败给出可读原因（权限/版本/超时）。
+
+### Removed
+
+- 移除独立 1:1 弹窗查看器（侧栏宽度不足时的临时方案）：1:1 改为主面板内即时切换。
+
+### Fixed
+
+- 长时间投屏后画面定格：关键帧始终补发 SPS/PPS 前缀；客户端缓存最近 codec 配置、参数不全时自拼 SPS/PPS，解码器无输出或出错时自动重建。
+- MRC 首帧超时无重试：广播丢失或设备 busy 时自动重试一次并给出可读提示。
+- MRC 画面恢复后仍残留「MRC 不可用」提示：画面 live、轮询或切源恢复时清理。
+- adb 广播补 `FLAG_RECEIVER_INCLUDE_BACKGROUND`：后台系统应用收不到广播导致 MRC 不启动。
 
 ## [1.1.1] - 2026-12-05
 
