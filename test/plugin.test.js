@@ -247,15 +247,17 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     assert.equal(dev.info.android, '13')
     assert.equal(dev.info.sdk, '33')
     assert.deepEqual(dev.size, { width: 1920, height: 1080 })
-    assert.equal(dev.displays.length, 2)
-    assert.equal(dev.displayId, 2, '默认取面积最大的 Display')
+    // 只暴露眼镜屏：内置 1080×1920 与虚拟屏不应出现在面板/会话里
+    assert.equal(dev.displays.length, 1, '只暴露 3840×1200 的眼镜屏')
+    assert.equal(dev.displays[0].id, 2)
+    assert.equal(dev.displayId, 2, '默认取眼镜屏')
 
-    // 切 Display：写回 config，并让 /remote/state 跟随
+    // 切到一个已过滤掉的 Display：写回 config 后 state 仍以眼镜屏为准（pickDisplayId 忽略不存在的屏）
     const displayRes = await request(port, 'POST', '/remote/display', { displayId: 0 })
     assert.equal(displayRes.status, 200)
     assert.equal(displayRes.json.ok, true)
     const state2 = await request(port, 'GET', '/remote/state')
-    assert.equal(state2.json.device.displayId, 0)
+    assert.equal(state2.json.device.displayId, 2, '不存在的 Display 被忽略')
 
     // host:port 连接：adb 报告 connected 且设备真的上线后，才写回 config.json
     const prevDevices = process.env.FAKE_ADB_DEVICES

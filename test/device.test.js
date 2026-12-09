@@ -5,6 +5,7 @@ import { parseDevices, parseWmSize, toPixels } from '../src/device.js'
 import {
   parseDeviceInfo,
   parseDisplays,
+  usableDisplays,
   parseGetprop,
   parseSerial,
   isGlassesDisplay,
@@ -94,6 +95,24 @@ test('parseDisplays 从 dumpsys display 提取多块 Display', () => {
     { id: 2, width: 2560, height: 1440, name: 'XR' },
   ])
   assert.deepEqual(parseDisplays('garbage'), [])
+})
+
+test('usableDisplays 只保留眼镜屏（存在时），没有眼镜屏则保留全部', () => {
+  const mixed = [
+    { id: 0, width: 1080, height: 1920, type: 'INTERNAL' },
+    { id: 384, width: 3840, height: 1200, type: 'EXTERNAL' },
+    { id: 419, width: 1920, height: 1080, type: 'VIRTUAL' },
+    { id: 426, width: 3840, height: 1200, type: 'VIRTUAL' },
+  ]
+  // 虚拟屏（kaleido VD、scrcpy 自建虚拟屏）不选；只留 HDMI 眼镜屏
+  assert.deepEqual(usableDisplays(mixed).map((item) => item.id), [384])
+  assert.deepEqual(
+    usableDisplays([{ id: 0, width: 1080, height: 1920, type: 'INTERNAL' }, { id: 419, width: 1920, height: 1080, type: 'VIRTUAL' }]).map((item) => item.id),
+    [0],
+  )
+  assert.deepEqual(usableDisplays([{ id: 0, width: 1080, height: 1920, type: 'INTERNAL' }]).map((item) => item.id), [0])
+  assert.deepEqual(usableDisplays([{ id: 1, width: 3840, height: 1200 }]).map((item) => item.id), [1])
+  assert.deepEqual(usableDisplays(null), [])
 })
 
 test('parseDisplays 兼容 displayId 行与无空格 x', () => {

@@ -168,6 +168,22 @@ export function isGlassesDisplay(display) {
  * 其次眼镜屏（HDMI / 3840×1200），最后面积最大兜底。
  * 调用方每次都要重新算一遍——display id 不是常量。
  */
+/**
+ * 面板只暴露"能用的屏"：存在眼镜屏（HDMI / 3840×1200）时只保留眼镜屏，
+ * 其余的 内置屏/虚拟屏（如 kaleido 的 VD）是 scrcpy 用不上的，别让面板和会话去选。
+ * 没有眼镜屏的普通设备照旧返回全部，不影响手机投屏。
+ */
+export function usableDisplays(displays) {
+  const list = Array.isArray(displays) ? displays : []
+  const usable = list.filter((item) => item && item.width > 0 && item.height > 0)
+  // 虚拟屏一律不选：kaleido 的 VD、scrcpy 自己创建的 3840×1200 虚拟屏都是会话产物，
+  // 不是用户要投的物理屏；真实眼镜屏是 HDMI EXTERNAL。
+  const physical = usable.filter((item) => item.type !== 'VIRTUAL')
+  const glasses = physical.filter((item) => isGlassesDisplay(item))
+  if (glasses.length) return glasses
+  return physical.length ? physical : usable
+}
+
 export function pickDisplayId(displays, preferred) {
   const list = Array.isArray(displays) ? displays : []
   if (!list.length) return null
@@ -372,7 +388,7 @@ export async function keyevent(serial, keycode) {
 export async function displayList(serial) {
   try {
     const out = await adbRaw(['shell', 'dumpsys', 'display'], { serial, timeout: 15000 })
-    return parseDisplays(out)
+    return usableDisplays(parseDisplays(out))
   } catch {
     return []
   }
