@@ -9,6 +9,7 @@
 
 - 面板「显示」来源新增 **MRC · Rgb / MRC · Gray**：经 `adb broadcast com.rokid.mrc.server.CAST_CONTROL` 起停设备端 MRC 投屏，面板内嵌 `http://<设备IP>:18080/video` 纯画面（无 UI/黑边）；scrcpy 与 MRC 切换时自动停掉另一路，避免双编码器抢设备。新增 `GET /remote/mrc`、`POST /remote/mrc/start|stop` 路由。
 - MRC 画面与 scrcpy 对齐：右下角悬浮 **重置 / 截屏 / 录屏**（无 1:1），截屏出 PNG、录屏出 WebM（8 Mbps、30fps）。实现方式：新增同源反代 `GET /remote/mrc/viewer`（抓设备 `/video`，改写 `/status`、`/offer` 端点前缀并关闭 SSE，页面自带 500ms 轮询兜底）+ `GET /remote/mrc/viewer/status`、`POST /remote/mrc/viewer/offer` 透传，使 iframe 与面板同源，可从 `contentDocument` 取 `<video>` 绘制到 Canvas 截图/录制。
+- MRC 投屏开关合并为同一个按钮：画面右下角在实时时显示 `⏹ 停止投屏`，停止后同一位置变 `▶ 启动投屏`，不再在下方单独出现启动按钮。
 - 「显示」下拉的 MRC 选项带分辨率：`MRC · Rgb · 1920×1200`、`MRC · Gray · 1920×1200`（非 MRC 来源时每 10 秒轻量查一次 MRC 状态填值；查不到则保持原样）。
 
 ### Changed
