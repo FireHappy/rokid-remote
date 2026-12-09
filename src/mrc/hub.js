@@ -33,7 +33,23 @@ export class MrcHub {
     entry.clients.add(conn)
     if (created || (!entry.upstream && !entry.starting)) this._start(entry)
     if (entry.lastConfig) this._send(conn, JSON.stringify({ type: 'config', codec: entry.lastConfig.codec }))
-    if (entry.pendingKey) this._send(conn, entry.pendingKey)
+    // 冷启动（上游刚建、还没出过帧）：缓存关键帧就是第一帧，直接补发不会错位。
+    // 热接入（流已在跑）：缓存关键帧已陈旧，补发会让客户端用旧 IDR 解后续 P 帧花屏，
+    // 改为请求 PLI 让设备立刻出新 IDR；2s 内没等到才退化为缓存帧（至少出图）。
+    const warm = Boolean(entry.upstream && entry.upstream.connected && entry.upstream.frameCount > 0)
+    if (entry.pendingKey && !warm) {
+      this._send(conn, entry.pendingKey)
+    } else if (entry.pendingKey) {
+      conn.freshSince = Date.now()
+      this._requestKeyframe(entry)
+      conn.keyFallback = setTimeout(() => {
+        conn.keyFallback = null
+        if (conn.readyState !== 1) return
+        if (entry.keyAt >= conn.freshSince) return
+        if (entry.pendingKey) this._send(conn, entry.pendingKey)
+      }, 2000)
+      conn.keyFallback.unref?.()
+    }
     this.log(`[mrc-hub] +client serial=${serial} n=${entry.clients.size}`)
     return entry
   }
@@ -42,6 +58,10 @@ export class MrcHub {
   unsubscribe(serial, conn) {
     const entry = this.entries.get(serial)
     if (!entry) return
+    if (conn.keyFallback) {
+      clearTimeout(conn.keyFallback)
+      conn.keyFallback = null
+    }
     entry.clients.delete(conn)
     this.log(`[mrc-hub] -client serial=${serial} n=${entry.clients.size}`)
     if (entry.clients.size === 0 && !this.disposed) this._scheduleRelease(entry)
@@ -69,6 +89,9 @@ export class MrcHub {
       state: 'idle',
       lastConfig: null,
       pendingKey: null,
+      pendingKeyAt: 0,
+      keyAt: 0,
+      pliAt: 0,
       clients: new Set(),
       releaseTimer: null,
       retryTimer: null,
@@ -97,6 +120,8 @@ export class MrcHub {
       // 新客户端先只收关键帧，直到下一个 IDR，避免 delta 解不出来
       if (frame.key) {
         entry.pendingKey = frame.unit
+        entry.pendingKeyAt = Date.now()
+        entry.keyAt = entry.pendingKeyAt
         entry.retryCount = 0
       } else if (!entry.pendingKey) {
         return
@@ -186,6 +211,19 @@ export class MrcHub {
       clearTimeout(entry.retryTimer)
       entry.retryTimer = null
     }
+  }
+
+  _requestKeyframe(entry) {
+    const upstream = entry.upstream
+    if (!upstream || typeof upstream.requestKeyframe !== 'function') return
+    const now = Date.now()
+    if (now - entry.pliAt < 1000) return // 1s 节流，多窗口同时接入只发一次
+    entry.pliAt = now
+    Promise.resolve(upstream.requestKeyframe())
+      .then((sent) => {
+        if (sent) this.log(`[mrc-hub] pli serial=${entry.serial}`)
+      })
+      .catch(() => {})
   }
 
   _broadcast(entry, payload) {

@@ -89,6 +89,8 @@ export class MrcUpstream extends EventEmitter {
     this.frameCount = 0
     this.watchdog = null
     this.codec = null
+    this.receiver = null
+    this.remoteSsrc = 0
   }
 
   get connected() {
@@ -123,6 +125,8 @@ export class MrcUpstream extends EventEmitter {
 
     pc.onTrack.subscribe((track) => {
       this.log('[mrc] track ' + (track.codec?.mimeType || track.kind || ''))
+      this.receiver = track.receiver || pc.getReceivers()[0] || null
+      if (track.ssrc) this.remoteSsrc = track.ssrc
       track.onReceiveRtp.subscribe((packet) => this._onRtp(packet))
     })
     pc.connectionStateChange.subscribe((state) => {
@@ -196,6 +200,23 @@ export class MrcUpstream extends EventEmitter {
       frames: this.frameCount,
       codec: this.codec,
       uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
+    }
+  }
+
+  /**
+   * 请求设备侧编码器立即下发 IDR（RTCP PLI）。
+   * 面板窗口中途接入时必须从新的关键帧开始解码，否则会用陈旧 IDR 解码后续 P 帧导致花屏。
+   * @returns {Promise<boolean>} 是否发出 PLI
+   */
+  async requestKeyframe() {
+    if (this.stopped) return false
+    const receiver = this.receiver || (this.pc && this.pc.getReceivers ? this.pc.getReceivers()[0] : null)
+    if (!receiver || !this.remoteSsrc) return false
+    try {
+      await receiver.sendRtcpPLI(this.remoteSsrc)
+      return true
+    } catch {
+      return false
     }
   }
 

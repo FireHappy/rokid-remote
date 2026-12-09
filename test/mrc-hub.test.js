@@ -8,6 +8,13 @@ class FakeUpstream extends EventEmitter {
     super()
     this.started = false
     this.stopped = false
+    this.connected = false
+    this.frameCount = 0
+    this.keyframeRequests = 0
+  }
+  async requestKeyframe() {
+    this.keyframeRequests += 1
+    return true
   }
   async start() {
     this.started = true
@@ -81,12 +88,21 @@ test('hub: 单上游扇出到多个窗口，config 与关键帧缓存补发', as
   assert.equal(binaries.length, 1)
   assert.equal(Buffer.compare(binaries[0], key), 0)
 
+  // 流已在跑后第二个窗口接入 = 热接入：不得补陈旧关键帧，改为请求 PLI 等新 IDR
+  upstreams[0].connected = true
+  upstreams[0].frameCount = 1
   const b = makeConn()
   hub.subscribe('serial-1', b)
   assert.equal(upstreams.length, 1, '第二个窗口复用同一上游')
   assert.equal(textOf(b.sent[0])?.type, 'config')
   assert.equal(textOf(b.sent[0])?.codec, 'avc1.64001F')
-  assert.equal(Buffer.compare(b.sent.find((p) => Buffer.isBuffer(p)), key), 0, '新窗口立即补关键帧')
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '热接入不补陈旧关键帧')
+  assert.equal(upstreams[0].keyframeRequests, 1, '请求设备出新 IDR（PLI）')
+  const key2 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x99])
+  upstreams[0].emit('frame', { key: true, unit: key2 })
+  const fresh = b.sent.filter((p) => Buffer.isBuffer(p))
+  assert.equal(fresh.length, 1, '新 IDR 到达后下发')
+  assert.equal(Buffer.compare(fresh[0], key2), 0)
   await hub.dispose()
 })
 
