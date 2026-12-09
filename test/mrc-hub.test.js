@@ -1,0 +1,143 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { MrcHub } from '../src/mrc/hub.js'
+
+class FakeUpstream extends EventEmitter {
+  constructor() {
+    super()
+    this.started = false
+    this.stopped = false
+  }
+  async start() {
+    this.started = true
+    this.emit('state', 'connecting')
+  }
+  async stop() {
+    this.stopped = true
+  }
+}
+
+function makeConn() {
+  const sent = []
+  return {
+    sent,
+    closed: false,
+    readyState: 1,
+    send(payload) {
+      this.sent.push(payload)
+    },
+    close(code, reason) {
+      this.closed = true
+      this.code = code
+      this.reason = reason
+      this.readyState = 3
+    },
+  }
+}
+
+const tick = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function makeHub(overrides = {}) {
+  const upstreams = []
+  const hub = new MrcHub({
+    graceMs: 40,
+    retryMs: 30,
+    resolveBase: () => 'http://192.0.2.1:18080',
+    createUpstream: () => {
+      const upstream = new FakeUpstream()
+      upstreams.push(upstream)
+      return upstream
+    },
+    log: () => {},
+    ...overrides,
+  })
+  return { hub, upstreams }
+}
+
+const textOf = (entry) => {
+  try {
+    return JSON.parse(String(entry))
+  } catch {
+    return null
+  }
+}
+
+test('hub: 单上游扇出到多个窗口，config 与关键帧缓存补发', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  assert.equal(upstreams.length, 1)
+  await tick()
+
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88])
+  const delta = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9a])
+  upstreams[0].emit('config', { codec: 'avc1.64001F' })
+  upstreams[0].emit('frame', { key: false, unit: delta })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '等待关键帧前的 delta 不下发')
+
+  upstreams[0].emit('frame', { key: true, unit: key })
+  const binaries = a.sent.filter((p) => Buffer.isBuffer(p))
+  assert.equal(binaries.length, 1)
+  assert.equal(Buffer.compare(binaries[0], key), 0)
+
+  const b = makeConn()
+  hub.subscribe('serial-1', b)
+  assert.equal(upstreams.length, 1, '第二个窗口复用同一上游')
+  assert.equal(textOf(b.sent[0])?.type, 'config')
+  assert.equal(textOf(b.sent[0])?.codec, 'avc1.64001F')
+  assert.equal(Buffer.compare(b.sent.find((p) => Buffer.isBuffer(p)), key), 0, '新窗口立即补关键帧')
+  await hub.dispose()
+})
+
+test('hub: 最后一个窗口走后进入宽限期，宽限期结束才释放上游', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  hub.unsubscribe('serial-1', a)
+  assert.equal(a.closed, false)
+  assert.equal(upstreams[0].stopped, false, '宽限期内不释放')
+  await tick(80)
+  assert.equal(upstreams[0].stopped, true)
+  await hub.dispose()
+})
+
+test('hub: 宽限期内窗口回来直接复用上游，不触发新上游', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  const b = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  hub.unsubscribe('serial-1', a)
+  hub.subscribe('serial-1', b)
+  await tick(80)
+  assert.equal(upstreams.length, 1)
+  assert.equal(upstreams[0].stopped, false)
+  await hub.dispose()
+})
+
+test('hub: 上游异常关闭后在宽限期内自动重试', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  upstreams[0].emit('closed')
+  await tick(80)
+  assert.equal(upstreams.length, 2, '自动重建上游')
+  await hub.dispose()
+})
+
+test('hub: stop 立即释放并关闭所有窗口', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  const b = makeConn()
+  hub.subscribe('serial-1', a)
+  hub.subscribe('serial-1', b)
+  await tick()
+  await hub.stop('serial-1')
+  assert.equal(upstreams[0].stopped, true)
+  assert.equal(a.closed, true)
+  assert.equal(b.closed, true)
+  await hub.dispose()
+})

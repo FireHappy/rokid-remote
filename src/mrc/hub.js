@@ -1,0 +1,203 @@
+// Rokid Remote —— MRC 多窗口共享：宿主扮演唯一 viewer，本地 WS 扇出。
+//
+// 设备侧 mrc-server 只允许一个 WebRTC viewer（maxViewers=1，页载/手动会 takeover），
+// 所以由宿主用 src/mrc/upstream.js 接一路 H.264（WebRTC），再以 Annex-B AU 分发给
+// 本地所有面板窗口；窗口切换有 90s 宽限期，避免切源/重连时反复 takeover 黑屏。
+
+import { MrcUpstream } from './upstream.js'
+
+const DEFAULT_GRACE_MS = 90_000
+/** 一体式扇出：serial → 上游 + 最后 config/keyframe + 客户端集合 */
+export class MrcHub {
+  constructor(opts = {}) {
+    this.log = opts.log ?? (() => {})
+    this.graceMs = Number(opts.graceMs ?? process.env.ROKID_REMOTE_MRC_GRACE_MS ?? DEFAULT_GRACE_MS)
+    this.retryMs = Number(opts.retryMs ?? 3_000)
+    this.resolveBase = opts.resolveBase ?? (() => null)
+    this.createUpstream = opts.createUpstream ?? ((base) => new MrcUpstream({ base, log: this.log }))
+    this.entries = new Map()
+    this.disposed = false
+  }
+
+  /** 面板订阅该 serial 的 MRC 流；立即先发最近 config，再发缓存关键帧 */
+  subscribe(serial, conn) {
+    if (this.disposed) return null
+    let entry = this.entries.get(serial)
+    let created = false
+    if (!entry) {
+      entry = this._newEntry(serial)
+      this.entries.set(serial, entry)
+      created = true
+    }
+    this._clearTimer(entry)
+    entry.clients.add(conn)
+    if (created || (!entry.upstream && !entry.starting)) this._start(entry)
+    if (entry.lastConfig) this._send(conn, JSON.stringify({ type: 'config', codec: entry.lastConfig.codec }))
+    if (entry.pendingKey) this._send(conn, entry.pendingKey)
+    this.log(`[mrc-hub] +client serial=${serial} n=${entry.clients.size}`)
+    return entry
+  }
+
+  /** 最后一个客户端离开后进入宽限期；期内有窗口回来则直接复用上游 */
+  unsubscribe(serial, conn) {
+    const entry = this.entries.get(serial)
+    if (!entry) return
+    entry.clients.delete(conn)
+    this.log(`[mrc-hub] -client serial=${serial} n=${entry.clients.size}`)
+    if (entry.clients.size === 0 && !this.disposed) this._scheduleRelease(entry)
+  }
+
+  async stop(serial) {
+    const entry = this.entries.get(serial)
+    if (!entry) return
+    this._clearTimer(entry)
+    await this._release(entry)
+  }
+
+  async dispose() {
+    this.disposed = true
+    const entries = [...this.entries.values()]
+    this.entries.clear()
+    await Promise.all(entries.map((entry) => this._release(entry)))
+  }
+
+  _newEntry(serial) {
+    return {
+      serial,
+      upstream: null,
+      starting: false,
+      state: 'idle',
+      lastConfig: null,
+      pendingKey: null,
+      clients: new Set(),
+      releaseTimer: null,
+      retryTimer: null,
+      retryCount: 0,
+    }
+  }
+
+  async _start(entry) {
+    if (this.disposed || entry.starting || !entry.clients.size) return
+    const base = this.resolveBase(entry.serial)
+    if (!base) {
+      this._broadcast(entry, JSON.stringify({ type: 'error', message: '设备没有可用 IP（需要 adb 走 TCP 或已回填 host）' }))
+      entry.state = 'error'
+      return
+    }
+    entry.starting = true
+    entry.state = 'connecting'
+    this._broadcast(entry, JSON.stringify({ type: 'state', state: 'connecting' }))
+    const upstream = this.createUpstream(base)
+    entry.upstream = upstream
+    upstream.on('config', (config) => {
+      entry.lastConfig = { codec: config.codec }
+      this._broadcast(entry, JSON.stringify({ type: 'config', codec: config.codec }))
+    })
+    upstream.on('frame', (frame) => {
+      // 新客户端先只收关键帧，直到下一个 IDR，避免 delta 解不出来
+      if (frame.key) {
+        entry.pendingKey = frame.unit
+        entry.retryCount = 0
+      } else if (!entry.pendingKey) {
+        return
+      }
+      this._broadcast(entry, frame.unit)
+    })
+    upstream.on('state', (state) => {
+      if (state === 'connected') entry.retryCount = 0
+      if (state === 'closed' || state === 'disconnected') return // closed 走下方兜底
+      entry.state = state
+      this._broadcast(entry, JSON.stringify({ type: 'state', state }))
+    })
+    upstream.on('error', (error) => {
+      this.log(`[mrc-hub] upstream error serial=${entry.serial}: ${error.message}`)
+      this._broadcast(entry, JSON.stringify({ type: 'error', message: error.message }))
+    })
+    upstream.on('closed', () => {
+      entry.upstream = null
+      if (this.disposed || entry.clients.size === 0) return
+      // 上游异常断开（RTP 超时 / 设备侧重启）：在宽限期内自动重试，避免用户看到永久黑屏
+      entry.state = 'retrying'
+      this._broadcast(entry, JSON.stringify({ type: 'state', state: 'retrying' }))
+      this._scheduleRetry(entry)
+    })
+    try {
+      await upstream.start()
+    } catch (error) {
+      entry.upstream = null
+      this._broadcast(entry, JSON.stringify({ type: 'error', message: error instanceof Error ? error.message : String(error) }))
+      if (entry.clients.size) this._scheduleRetry(entry)
+    } finally {
+      entry.starting = false
+    }
+  }
+
+  _scheduleRetry(entry) {
+    if (entry.retryTimer || this.disposed) return
+    if (!entry.clients.size) return
+    this._clearTimer(entry)
+    this.log(`[mrc-hub] retry serial=${entry.serial}`)
+    entry.state = 'connecting'
+    this._broadcast(entry, JSON.stringify({ type: 'state', state: 'connecting' }))
+    entry.retryTimer = setTimeout(() => {
+      entry.retryTimer = null
+      this._start(entry)
+    }, this.retryMs)
+    entry.retryTimer.unref?.()
+  }
+
+  _scheduleRelease(entry) {
+    this._clearTimer(entry)
+    this.log(`[mrc-hub] grace serial=${entry.serial} ${this.graceMs}ms`)
+    entry.releaseTimer = setTimeout(() => {
+      entry.releaseTimer = null
+      if (entry.clients.size) return
+      this._release(entry)
+    }, this.graceMs)
+    entry.releaseTimer.unref?.()
+  }
+
+  async _release(entry) {
+    this.entries.delete(entry.serial)
+    entry.state = 'closed'
+    entry.pendingKey = null
+    entry.lastConfig = null
+    const upstream = entry.upstream
+    entry.upstream = null
+    this._broadcast(entry, JSON.stringify({ type: 'state', state: 'closed' }))
+    for (const conn of entry.clients) {
+      try {
+        conn.close(1000, 'mrc-released')
+      } catch {
+        /* 对端已断 */
+      }
+    }
+    entry.clients.clear()
+    if (upstream) await upstream.stop().catch(() => {})
+    this.log(`[mrc-hub] released serial=${entry.serial}`)
+  }
+
+  _clearTimer(entry) {
+    if (entry.releaseTimer) {
+      clearTimeout(entry.releaseTimer)
+      entry.releaseTimer = null
+    }
+    if (entry.retryTimer) {
+      clearTimeout(entry.retryTimer)
+      entry.retryTimer = null
+    }
+  }
+
+  _broadcast(entry, payload) {
+    for (const conn of entry.clients) this._send(conn, payload)
+  }
+
+  _send(conn, payload) {
+    try {
+      if (conn.readyState !== 1) return
+      conn.send(payload)
+    } catch {
+      /* 慢客户端/已断开：丢掉这一帧即可 */
+    }
+  }
+}
