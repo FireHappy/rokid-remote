@@ -6,3 +6,4 @@
 |----|--------|------|-------|------|
 | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
+| DEV-013 | P2 | active | lead | MRC 多窗口共享（宿主汇聚：WebRTC 上游 → Annex-B → 本地 WS 扇出） |
