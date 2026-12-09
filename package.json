@@ -46,5 +46,8 @@
     "@deepseek-ai/dsh-client-locale": "^0.2.1-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "^0.2.1-rc.1",
     "react": "^18.2.0"
+  },
+  "dependencies": {
+    "werift": "0.29.3"
   }
 }
