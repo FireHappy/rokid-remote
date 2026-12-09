@@ -3,6 +3,12 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- MRC 本地流（面板 WS 路径）在 DSH 桌面壳（`dsh-app://`）下用 `location.host` 拼 URL，得到非法地址导致 WS 连不上、自动回退内嵌播放页，多窗口时与设备侧 MRC server 的 iframe viewer 互抢（日志表现为每几秒一次 `reason=page-load` + `Viewer takeover`）→ 表现为 MRC 画面"不断重连"。改为与 scrcpy 流/控制通道一致走 `streamOrigin()`（优先 `__DSH_TRANSPORT__.streamBaseUrl`）。
+
 ## [1.2.0] - 2026-12-09
 
 MRC 视频源与面板打磨版本：接入设备端 MRC 投屏源，改进面板浮层与侧栏图标，修复长时间投屏定格与 MRC 启动时序问题。
