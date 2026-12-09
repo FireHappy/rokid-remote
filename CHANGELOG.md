@@ -3,6 +3,12 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+
+- 面板「停止投屏」点了又自己恢复：`/remote/mrc/stop` 现在同时拆掉宿主的 hub 上游（此前只广播设备停推，看门狗把停推当掉线自动重连）；客户端在 mrcStopped 后不再自动起流，并处理宿主 `state=closed` 广播，停止后按钮/状态立即切到「已停止投屏」。
+
 ## [1.4.0] - 2026-12-09
 
 ### Changed
