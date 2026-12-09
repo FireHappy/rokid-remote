@@ -157,3 +157,15 @@ test('hub: stop 立即释放并关闭所有窗口', async () => {
   assert.equal(b.closed, true)
   await hub.dispose()
 })
+
+test('hub: 窗口隐藏关闭（reason=hidden）立即释放上游，不等宽限期', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  hub.unsubscribe('serial-1', a, 'hidden')
+  await tick(20)
+  assert.equal(upstreams[0].stopped, true, '隐藏时立即停上游')
+  assert.equal(hub.entries.has('serial-1'), false, 'entry 立即移除')
+  await hub.dispose()
+})

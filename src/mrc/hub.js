@@ -55,7 +55,7 @@ export class MrcHub {
   }
 
   /** 最后一个客户端离开后进入宽限期；期内有窗口回来则直接复用上游 */
-  unsubscribe(serial, conn) {
+  unsubscribe(serial, conn, reason = '') {
     const entry = this.entries.get(serial)
     if (!entry) return
     if (conn.keyFallback) {
@@ -63,8 +63,13 @@ export class MrcHub {
       conn.keyFallback = null
     }
     entry.clients.delete(conn)
-    this.log(`[mrc-hub] -client serial=${serial} n=${entry.clients.size}`)
-    if (entry.clients.size === 0 && !this.disposed) this._scheduleRelease(entry)
+    this.log(`[mrc-hub] -client serial=${serial} n=${entry.clients.size}${reason ? ' reason=' + reason : ''}`)
+    if (entry.clients.size === 0 && !this.disposed) {
+      // 窗口隐藏 = 用户不要后台连接：立即释放设备侧 viewer，不等宽限期。
+      // 失焦/切源仍走 90s 宽限，保证切窗口秒接。
+      if (reason === 'hidden') this._release(entry)
+      else this._scheduleRelease(entry)
+    }
   }
 
   async stop(serial) {

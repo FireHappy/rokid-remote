@@ -140,7 +140,9 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
         /* 对端已断 */
       }
       socket.end()
-      handlers.onClose && handlers.onClose()
+      // 把关闭码/原因透给上层：hub 用 'hidden' 区分「窗口隐藏」与「失焦/切源」，
+      // 隐藏时立即释放上游，失焦仍保留宽限期以便秒切。
+      handlers.onClose && handlers.onClose({ code, reason: String(reason) })
     },
     get readyState() {
       return closed ? 3 : 1
@@ -152,7 +154,7 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
     closed = true
     handlers.onError && handlers.onError(error)
     socket.destroy()
-    handlers.onClose && handlers.onClose()
+    handlers.onClose && handlers.onClose({ code: 1006, reason: 'error' })
   }
 
   const onData = (chunk) => {
@@ -167,7 +169,13 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
     buffered = parsed.rest
     for (const frame of parsed.frames) {
       if (frame.opcode === OP_CLOSE) {
-        conn.close(1000, '')
+        let code = 1000
+        let reason = ''
+        if (frame.payload.length >= 2) {
+          code = frame.payload.readUInt16BE(0)
+          reason = frame.payload.subarray(2).toString('utf8')
+        }
+        conn.close(code, reason)
         return
       }
       if (frame.opcode === OP_PING) {
