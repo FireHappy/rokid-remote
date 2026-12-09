@@ -30,6 +30,7 @@ MRC 本地化版本：面板不再依赖内嵌播放页，由宿主成为设备�
 - 窗口隐藏立即释放设备侧 viewer（WS 关闭原因 `hidden`），失焦仍走 90s 宽限期。
 
 ### Fixed
+- 宿主单上游不变量：重试/迟到的上游 `closed` 事件不再并发起第二条 viewer（修复两个窗口交替 takeover 的「抢流」循环）。
 
 - DSH 桌面壳（`dsh-app://`）下 MRC 本地流用 `location.host` 拼出非法 WS 地址，连不上后不断回退内嵌播放器、与设备侧 viewer 互抢（表现为每几秒 `reason=page-load` + `Viewer takeover`）。改为与 scrcpy 一致走 `streamOrigin()`。
 - MRC 延迟越用越高：面板 WS 解码无积压保护，`decodeQueueSize` 越堆越大。现在队列超过 8 帧先丢 delta 并请求新 IDR，关键帧到达后恢复。

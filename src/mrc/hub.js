@@ -116,6 +116,12 @@ export class MrcHub {
 
   async _start(entry) {
     if (this.disposed || entry.starting || !entry.clients.size) return
+    // 单上游不变量：已经有一路上游在跑就不再起第二条，否则两个 viewer 会在设备上
+    // 互相 takeover（每 ~3s 交替一次），表现就是「两个窗口抢流」。
+    if (entry.upstream) {
+      if (entry.upstream.state !== 'closed') return
+      entry.upstream = null
+    }
     const base = this.resolveBase(entry.serial)
     if (!base) {
       this._broadcast(entry, JSON.stringify({ type: 'error', message: '设备没有可用 IP（需要 adb 走 TCP 或已回填 host）' }))
@@ -127,11 +133,14 @@ export class MrcHub {
     this._broadcast(entry, JSON.stringify({ type: 'state', state: 'connecting' }))
     const upstream = this.createUpstream(base)
     entry.upstream = upstream
+    const current = () => entry.upstream === upstream
     upstream.on('config', (config) => {
+      if (!current()) return
       entry.lastConfig = { codec: config.codec }
       this._broadcast(entry, JSON.stringify({ type: 'config', codec: config.codec }))
     })
     upstream.on('frame', (frame) => {
+      if (!current()) return
       // 新客户端先只收关键帧，直到下一个 IDR，避免 delta 解不出来
       if (frame.key) {
         entry.pendingKey = frame.unit
@@ -144,17 +153,26 @@ export class MrcHub {
       this._broadcast(entry, frame.unit)
     })
     upstream.on('state', (state) => {
+      if (!current()) return
       if (state === 'connected') entry.retryCount = 0
       if (state === 'closed' || state === 'disconnected') return // closed 走下方兜底
       entry.state = state
       this._broadcast(entry, JSON.stringify({ type: 'state', state }))
     })
     upstream.on('error', (error) => {
+      if (!current()) return
       this.log(`[mrc-hub] upstream error serial=${entry.serial}: ${error.message}`)
       this._broadcast(entry, JSON.stringify({ type: 'error', message: error.message }))
     })
     upstream.on('closed', () => {
+      // 迟到的 closed（旧上游被接管/被替换后才触发）不能清掉当前上游，
+      // 否则会触发 retry 再起一条，形成双上游互相抢占的循环。
+      if (entry.upstream !== upstream) {
+        upstream.stop().catch(() => {})
+        return
+      }
       entry.upstream = null
+      upstream.stop().catch(() => {})
       if (this.disposed || entry.clients.size === 0) return
       // 上游异常断开（RTP 超时 / 设备侧重启）：在宽限期内自动重试，避免用户看到永久黑屏
       entry.state = 'retrying'
@@ -164,6 +182,10 @@ export class MrcHub {
     try {
       await upstream.start()
     } catch (error) {
+      if (entry.upstream !== upstream) {
+        upstream.stop().catch(() => {})
+        return
+      }
       entry.upstream = null
       this._broadcast(entry, JSON.stringify({ type: 'error', message: error instanceof Error ? error.message : String(error) }))
       if (entry.clients.size) this._scheduleRetry(entry)

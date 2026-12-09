@@ -180,3 +180,43 @@ test('hub: requestKeyframe(serial) 让面板显式请求新 IDR', async () => {
   hub.requestKeyframe('unknown-serial') // 未知 serial 静默忽略
   await hub.dispose()
 })
+
+test('hub: 已有上游时不重复起第二条（防两个 viewer 在设备上互抢）', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  assert.equal(upstreams.length, 1)
+  await tick()
+  const b = makeConn()
+  hub.subscribe('serial-1', b)
+  assert.equal(upstreams.length, 1)
+})
+
+test('hub: 旧上游迟到的 closed 不清当前上游、不触发重复重试', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  const first = upstreams[0]
+
+  // 当前上游断开 → 进入重试；重试后出现第二个上游
+  first.emit('closed')
+  await tick(60)
+  assert.equal(upstreams.length, 2)
+  const second = upstreams[1]
+
+  // 旧上游再迟到一次 closed：不能清掉 second，也不能再起第三条
+  first.emit('closed')
+  await tick(60)
+  assert.equal(upstreams.length, 2)
+  assert.equal(hub.entries.get('serial-1').upstream, second)
+  assert.equal(first.stopped, true)
+})
+
+test('hub: stop 关闭整个上游', async () => {
+  const { hub, upstreams } = makeHub()
+  hub.subscribe('serial-1', makeConn())
+  await tick()
+  await hub.stop('serial-1')
+  assert.equal(upstreams[0].stopped, true)
+})
