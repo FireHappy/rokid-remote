@@ -13,6 +13,7 @@ export class MrcHub {
     this.log = opts.log ?? (() => {})
     this.graceMs = Number(opts.graceMs ?? process.env.ROKID_REMOTE_MRC_GRACE_MS ?? DEFAULT_GRACE_MS)
     this.retryMs = Number(opts.retryMs ?? 3_000)
+    this.retryMaxMs = Number(opts.retryMaxMs ?? 15_000)
     // 周期性 PLI 兜底：设备→宿主的 WebRTC 丢包/降级时，H.264 会一直花屏到下一个自然 IDR；
     // 定期请求新 IDR 让画面几秒内自愈（0 = 关闭）。
     this.keepaliveMs = Number(opts.keepaliveMs ?? process.env.ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS ?? 5_000)
@@ -35,6 +36,7 @@ export class MrcHub {
     this._clearTimer(entry)
     entry.clients.add(conn)
     if (created || (!entry.upstream && !entry.starting)) this._start(entry)
+    if (entry.upstream && entry.upstream.connected) this._armKeepalive(entry)
     if (entry.lastConfig) this._send(conn, JSON.stringify({ type: 'config', codec: entry.lastConfig.codec }))
     // 冷启动（上游刚建、还没出过帧）：缓存关键帧就是第一帧，直接补发不会错位。
     // 热接入（流已在跑）：缓存关键帧已陈旧，补发会让客户端用旧 IDR 解后续 P 帧花屏，
@@ -154,7 +156,11 @@ export class MrcHub {
     })
     upstream.on('state', (state) => {
       if (!current()) return
-      if (state === 'connected') entry.retryCount = 0
+      if (state === 'connected') {
+        entry.retryCount = 0
+        // 长跑兜底：设备编码器偶发降级/丢包时，定期请求新 IDR，几秒内自愈而不是一直花屏。
+        this._armKeepalive(entry)
+      }
       if (state === 'closed' || state === 'disconnected') return // closed 走下方兜底
       entry.state = state
       this._broadcast(entry, JSON.stringify({ type: 'state', state }))
@@ -198,13 +204,16 @@ export class MrcHub {
     if (entry.retryTimer || this.disposed) return
     if (!entry.clients.size) return
     this._clearTimer(entry)
-    this.log(`[mrc-hub] retry serial=${entry.serial}`)
+    entry.retryCount += 1
+    // 指数退避：3s → 6s → 12s，封顶 retryMaxMs；设备重启/网络抖动时避免每 3s 打扰一次。
+    const delay = Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(entry.retryCount - 1, 3))
+    this.log(`[mrc-hub] retry serial=${entry.serial} in ${delay}ms (${entry.retryCount})`)
     entry.state = 'connecting'
     this._broadcast(entry, JSON.stringify({ type: 'state', state: 'connecting' }))
     entry.retryTimer = setTimeout(() => {
       entry.retryTimer = null
       this._start(entry)
-    }, this.retryMs)
+    }, delay)
     entry.retryTimer.unref?.()
   }
 

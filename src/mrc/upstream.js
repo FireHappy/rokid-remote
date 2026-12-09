@@ -113,14 +113,17 @@ export class MrcUpstream extends EventEmitter {
       this._fail(new Error('mrc: werift 依赖缺失（' + (error instanceof Error ? error.message : String(error)) + '）'))
       return
     }
+    if (this._abortIfStopped()) return
     const { RTCPeerConnection, useH264 } = werift
 
     const status = await this._getStatus()
+    if (this._abortIfStopped()) return
     const expectedMediaGeneration = mediaGenerationOf(status)
     this.log('[mrc] upstream start ' + this.base + ' generation=' + expectedMediaGeneration)
 
     const pc = new RTCPeerConnection({ iceServers: [], codecs: { video: [useH264()] } })
     this.pc = pc
+    if (this._abortIfStopped()) return
     pc.addTransceiver('video', { direction: 'recvonly' })
 
     pc.onTrack.subscribe((track) => {
@@ -142,7 +145,9 @@ export class MrcUpstream extends EventEmitter {
     const gatherStart = Date.now()
     while (pc.iceGatheringState !== 'complete' && Date.now() - gatherStart < this.gatherTimeoutMs) {
       await sleep(50)
+      if (this._abortIfStopped()) return
     }
+    if (this._abortIfStopped()) return
 
     const attemptId = (this.attempt += 1)
     const response = await this.request(this.base + '/offer', {
@@ -159,11 +164,13 @@ export class MrcUpstream extends EventEmitter {
       ),
       signal: AbortSignal.timeout(this.offerTimeoutMs),
     })
+    if (this._abortIfStopped()) return
     const payload = await response.json().catch(() => ({}))
     if (!response.ok || !payload.sdp) {
       throw new Error('mrc: /offer ' + response.status + (payload.errorCode ? ' (' + payload.errorCode + ')' : ''))
     }
     await pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp })
+    if (this._abortIfStopped()) return
 
     this.watchdog = setInterval(() => {
       if (this.stopped) return
@@ -190,6 +197,26 @@ export class MrcUpstream extends EventEmitter {
         /* 关到一半就断了 */
       }
     }
+  }
+
+  /**
+   * start() 的每个 await 之后调用：若期间已被 stop()（bundle 重载 / 窗口隐藏释放 /
+   * 面板切源），立即关掉半成品 PC 并返回 true，避免留下僵尸 viewer 继续和新上游抢设备。
+   * @returns {boolean} 是否已经中止
+   */
+  _abortIfStopped() {
+    if (!this.stopped) return false
+    const pc = this.pc
+    this.pc = null
+    if (pc) {
+      try {
+        pc.close()
+      } catch {
+        /* 已经关了 */
+      }
+    }
+    this._setState('closed')
+    return true
   }
 
   stats() {

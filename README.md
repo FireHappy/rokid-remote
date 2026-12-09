@@ -127,6 +127,9 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 - 画面：面板内嵌 `http://<设备IP>:18080/video`（纯视频页：无 UI、无黑边），MRC 服务端自己编码/合层，不经过 scrcpy 的虚拟屏采集。面板侧通过同源反代 `GET /remote/mrc/viewer` 加载该页（端点已改写、SSE 关闭走轮询），因此右下角与 scrcpy 一致提供 **重置 / 截屏 / 录屏**；「显示」下拉里的 MRC 选项显示为 `MRC · Gray · 1920×1200`。
 - 停流：切回 scrcpy 或关闭页签时发 `--ez start false`；`/status` 里可看到 `state/width/height/strategy`。
 - 前提：设备上的 MRC Server 需包含 release 版 `CAST_CONTROL` 广播接收器与 `/video` 路由（1.5.x 起，见 MRC 仓库 `feat/mrc-video-only`）；不满足时下拉会显示「MRC 画面不可用」并保留 scrcpy 路径。
+- 本地解码（v1.3.0+）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 扇出给所有面板窗口，WebCodecs 解码到 canvas；内嵌播放页只作回退（`mrcLocal=false` 或连续 2 次 WS 失败）。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限，隐藏窗口立即释放。
+- 稳定性：起流幂等 + 同 serial 串行化（多窗口同时接流只广播一次）；上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；断线重试指数退避 3s→6s→12s（封顶 15s）；观看中每 5s PLI 保活，丢包/降级几秒内自愈（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）。
+- 延迟：设备 /status 实测 `cameraImageLatencyMs≈72`、`unityCompositeLatencyMs≈7.6`；本链路只增加 depacketize（~2ms）+ 本地 WS（<1ms）+ 硬件解码。面板 `decodeQueueSize` 超 8 帧先丢 delta 并请求新 IDR，避免队列越堆越慢；再进一步降延迟要动设备端编码/合层（见 DEV-013 设计文档）。
 
 ## 交互与相机接管
 

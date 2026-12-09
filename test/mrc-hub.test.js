@@ -220,3 +220,32 @@ test('hub: stop 关闭整个上游', async () => {
   await hub.stop('serial-1')
   assert.equal(upstreams[0].stopped, true)
 })
+
+test('hub: connected 后武装周期 PLI 保活', async () => {
+  const { hub, upstreams } = makeHub({ keepaliveMs: 60 })
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  upstreams[0].state = 'connected'
+  upstreams[0].emit('state', 'connected')
+  const entry = hub.entries.get('serial-1')
+  assert.ok(entry.keepaliveTimer, 'connected 后应有 keepalive 定时器')
+  await tick(70)
+  assert.ok(upstreams[0].keyframeRequests >= 1, '保活定时器会请求新 IDR')
+  await hub.dispose()
+  assert.equal(hub.entries.has('serial-1'), false)
+})
+
+test('hub: 上游异常关闭后指数退避重试（retryCount 递增）', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a)
+  await tick()
+  upstreams[0].emit('closed')
+  assert.equal(hub.entries.get('serial-1').retryCount, 1)
+  await tick(80)
+  assert.equal(upstreams.length, 2)
+  upstreams[1].emit('closed')
+  assert.equal(hub.entries.get('serial-1').retryCount, 2)
+  await hub.dispose()
+})
