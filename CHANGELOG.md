@@ -3,26 +3,30 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.3.0] - 2026-12-09
 
-### Fixed
+MRC 本地化版本：面板不再依赖内嵌播放页，由宿主成为设备侧唯一 viewer，经本地 WS 把 H.264 扇出给各窗口用 WebCodecs 解码；多窗口策略/焦点统一，修复断连、花屏与延迟累积。
 
-- scrcpy「显示」下拉只留眼镜屏：`dumpsys display` 里的内置屏（1080×1920）、kaleido 虚拟屏、scrcpy 自建虚拟屏都不再暴露，存在 3840×1200 的 HDMI 眼镜屏时只显示它；没有眼镜屏的普通设备保留可用物理屏（虚拟屏一律不选）。`pickDisplayId` 遇到被过滤的旧配置 displayId 自动回退到眼镜屏。
-- MRC「延迟越用越高」：面板 WS 解码没有积压保护，720p/1200p 软解跟不上时 `decodeQueueSize` 越堆越大、画面越来越滞后。现在队列超过 8 帧先丢 delta、并向宿主发 `{"type":"refresh"}` 请求立即出新 IDR（宿主 `MrcHub.requestKeyframe` → RTCP PLI），关键帧到达后恢复；不再让延迟线性膨胀。
-- MRC 失焦期间断线自动重连：窗口失去焦点/隐藏时流断开后不再后台自动重连（WS 重试与 iframe 回退都只在前台窗口发生），避免多窗口在后台互抢设备 viewer；窗口重新激活才重建连接。
+### Added
+
+- 面板 MRC 本地解码：宿主用 werift 接设备 WebRTC（唯一 viewer），RTP→Annex-B 重组后经 `/remote/mrc/stream` WS 分发给所有面板窗口，由 WebCodecs 解码到 canvas；内嵌 `/remote/mrc/viewer` 仅作回退。新增 `src/mrc/rtp-h264.js`、`src/mrc/upstream.js`、`src/mrc/hub.js`。
+- 多窗口共享一路上游：设备端不再被多个 viewer 反复 takeover；最后一窗离开后 90s 宽限内复用，切源/重连不重新编码。
+- MRC 画面左上角来源角标：`HUB`/`IFRAME` + 真实策略 + 分辨率 + 帧率。
+- 面板可主动请求新 IDR：WS 文本 `{"type":"refresh"}` → `MrcHub.requestKeyframe`（RTCP PLI），用于解码积压跳帧后快速恢复。
+- 「显示」下拉只留眼镜屏：过滤内置屏、kaleido 虚拟屏与 scrcpy 自建虚拟屏；存在 3840×1200 眼镜屏时只显示它，无眼镜屏设备保留可用物理屏；旧配置 displayId 自动回退到眼镜屏。
 
 ### Changed
 
+- MRC 流归属：只有可见且聚焦的窗口持有流并解码；失焦窗口显示「窗口未激活，切到本窗口继续播放」，隐藏窗口「窗口未显示，已暂停 MRC 播放」；切焦点时旧窗口关 WS、新窗口重连（宿主宽限复用）。
+- MRC 多窗口策略以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威：轮询发现真实策略与自己的选择不一致就切换并提示「已同步」；用户显式切色且设备在推流时，由该窗口让设备重启到目标策略。
+- 花屏自愈：热接入不再补陈旧关键帧，改为请求新 IDR（真机实测 98ms 出帧）；观看期间每 5 秒 PLI 兜底（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 可关闭）。
+- 窗口隐藏立即释放设备侧 viewer（WS 关闭原因 `hidden`），失焦仍走 90s 宽限期。
 
-- MRC 本地流（面板 WS 路径）在 DSH 桌面壳（`dsh-app://`）下用 `location.host` 拼 URL，得到非法地址导致 WS 连不上、自动回退内嵌播放页，多窗口时与设备侧 MRC server 的 iframe viewer 互抢（日志表现为每几秒一次 `reason=page-load` + `Viewer takeover`）→ 表现为 MRC 画面"不断重连"。改为与 scrcpy 流/控制通道一致走 `streamOrigin()`（优先 `__DSH_TRANSPORT__.streamBaseUrl`）。
-- 多窗口互抢 MRC：同一设备开多个面板窗口时，设备端单 viewer 被反复 `Viewer takeover`，表现为画面每几秒断一次。现在只有**可见且聚焦**的窗口持有 MRC 流并解码：失焦的可见窗口显示「窗口未激活，切到本窗口继续播放」，隐藏窗口显示「窗口未显示，已暂停 MRC 播放」且释放 WS/iframe。切焦点时旧窗口关闭 WS、新窗口重连，宿主 hub 在 90s 宽限内复用上游，设备端不重建编码、不触发 takeover；窗口隐藏/失焦不再向设备广播 `stop`，避免误杀另一窗口正在用的流。
+### Fixed
 
-- 第二窗口花屏：热接入（上游已在跑）时 hub 给新窗口补发缓存里的旧关键帧，客户端用旧 IDR 解后续 P 帧、参考帧缺失 → 花屏直到下一个自然 IDR。改为热接入不再补陈旧帧，向设备发 RTCP PLI 请求新 IDR（真机实测 98ms 出关键帧），客户端在关键帧到达前只缓存不喂解码器。
-- 花屏自愈兜底：设备→宿主 WebRTC 丢包或编码器降级时，画面会坏到下一个自然 IDR；hub 在有窗口观看期间每 5 秒请求一次新 IDR（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 可关闭），坏画最多持续几秒。
-- 窗口隐藏不再保持连接：窗口 `visibilityState=hidden` 时关闭本地 MRC WS 并携带 `hidden` 关闭原因，宿主立即释放设备侧 viewer（不再等 90s 宽限期）；失焦/切窗口仍走宽限期以保证秒切。
-
-- MRC 多窗口策略不同步：多个窗口分别选 `MRC · Rgb` / `MRC · Gray` 时，设备端实际只有一种合成策略，但各窗口标签各记各的（甚至用错策略继续轮询）。现在以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威：窗口轮询发现真实策略与自己的选择不一致就切到设备值并提示「已同步」；用户在某窗口显式切换颜色且设备在推流时，由该窗口让设备重启到目标策略，其他窗口轮询后跟随。画面角标也显示真实策略（`HUB · Gray · 1920×1200 · 30fps`）。
-
+- DSH 桌面壳（`dsh-app://`）下 MRC 本地流用 `location.host` 拼出非法 WS 地址，连不上后不断回退内嵌播放器、与设备侧 viewer 互抢（表现为每几秒 `reason=page-load` + `Viewer takeover`）。改为与 scrcpy 一致走 `streamOrigin()`。
+- MRC 延迟越用越高：面板 WS 解码无积压保护，`decodeQueueSize` 越堆越大。现在队列超过 8 帧先丢 delta 并请求新 IDR，关键帧到达后恢复。
+- MRC 失焦断线后自动重连：失焦/隐藏时断线不再后台重连（WS 重试与 iframe 回退只在前台窗口发生），窗口重新激活才重建连接。
 
 ## [1.2.0] - 2026-12-09
 
