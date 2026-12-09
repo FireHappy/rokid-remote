@@ -42,6 +42,9 @@ POST /remote/connect    {serial} 或 {host,port}   → 事务式：connect 校�
 POST /remote/display    {displayId,serial?}       → 保存 displayId 并停掉该设备旧投屏会话
 GET  /remote/scrcpy                → { sessions: [{serial, transport, scid, width, height, displayId, clients, frames, bytes, ...}] }
 POST /remote/scrcpy/stop           → 停会话 {serial?}
+GET  /remote/mrc                   → MRC 状态（LAN 直连设备 18080，不经 adb forward）
+POST /remote/mrc/start  {strategy?} → 广播起流（com.rokid.mrc.server.CAST_CONTROL，strategy=rgb|gray），成功后停掉同设备 scrcpy 会话
+POST /remote/mrc/stop              → 广播停流
 POST /remote/bridge     {tool,args}          → 校验后转发测试桥；错误码 bad-tool/bad-args→400，
                                               not-configured→503，timeout→504，其它桥错→502
 POST /remote/bridge/connect    {port?,remotePort?,serial?}
@@ -115,6 +118,15 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 **立体屏裁剪**：3840×1200 的眼镜屏只编码左眼 1920×1200（`crop=1920:1200:0:0`），带宽减半；客户端画左半，触摸/指针坐标按左半折算。
 
 **截屏 / 录屏**（画面右下角悬浮按钮）：截屏从 canvas `toBlob('image/png')`，无 WebCodecs 时走 `/remote/screenshot`；录屏 `canvas.captureStream(30)` + `MediaRecorder` → WebM。
+
+## 实时画面（MRC 备选源）
+
+侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项，用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
+
+- 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）。
+- 画面：面板内嵌 `http://<设备IP>:18080/video`（纯视频页：无 UI、无黑边），MRC 服务端自己编码/合层，不经过 scrcpy 的虚拟屏采集。
+- 停流：切回 scrcpy 或关闭页签时发 `--ez start false`；`/status` 里可看到 `state/width/height/strategy`。
+- 前提：设备上的 MRC Server 需包含 release 版 `CAST_CONTROL` 广播接收器与 `/video` 路由（1.5.x 起，见 MRC 仓库 `feat/mrc-video-only`）；不满足时下拉会显示「MRC 画面不可用」并保留 scrcpy 路径。
 
 ## 交互与相机接管
 

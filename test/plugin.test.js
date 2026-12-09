@@ -126,6 +126,9 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
   assert.ok(routes.has('/remote/scrcpy/stop'), '应注册 /remote/scrcpy/stop')
   assert.ok(upgrades.has('/remote/stream'), '应注册 /remote/stream 升级')
   assert.ok(upgrades.has('/remote/control'), '应注册 /remote/control 升级')
+  assert.ok(routes.has('/remote/mrc'), '应注册 /remote/mrc')
+  assert.ok(routes.has('/remote/mrc/start'), '应注册 /remote/mrc/start')
+  assert.ok(routes.has('/remote/mrc/stop'), '应注册 /remote/mrc/stop')
 
   const port = await freePort()
   const server = http.createServer((req, res) => {
@@ -158,6 +161,16 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     assert.equal(state.status, 200)
     assert.equal(state.json.ok, true)
     assert.deepEqual(state.json.sessions, [])
+
+    const argvFile = path.join(dir, 'adb-argv.log')
+    process.env.FAKE_ADB_ARGV = argvFile
+    const mrcStart = await request(port, 'POST', '/remote/mrc/start', { strategy: 'rgb' })
+    assert.equal(mrcStart.status, 502, '离线假设备上 MRC 起流应返回 502')
+    const mrcArgv = readFileSync(argvFile, 'utf8')
+    assert.ok(mrcArgv.includes('CAST_CONTROL'), '应通过 adb broadcast 触发 MRC 起流')
+    const mrcStop = await request(port, 'POST', '/remote/mrc/stop', {})
+    assert.equal(mrcStop.status, 200, 'MRC 停流应成功')
+    delete process.env.FAKE_ADB_ARGV
 
     const configs = []
     const frames = []

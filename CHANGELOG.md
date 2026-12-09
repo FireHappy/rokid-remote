@@ -3,6 +3,16 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- 面板「显示」来源新增 **MRC · Rgb / MRC · Gray**：经 `adb broadcast com.rokid.mrc.server.CAST_CONTROL` 起停设备端 MRC 投屏，面板内嵌 `http://<设备IP>:18080/video` 纯画面（无 UI/黑边）；scrcpy 与 MRC 切换时自动停掉另一路，避免双编码器抢设备。新增 `GET /remote/mrc`、`POST /remote/mrc/start|stop` 路由。
+
+### Changed
+
+- 显示下拉由「Display id 列表」改为来源列表：`MRC · Rgb`、`MRC · Gray`、`SCRCPY · Display <id>（眼镜）`。
+
 ## [1.1.1] - 2026-12-05
 
 热修复：多面板并发重连互杀、截屏坏图。

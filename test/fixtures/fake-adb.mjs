@@ -171,6 +171,9 @@ const main = () => {
       child.on('exit', (code) => process.exit(code === null ? 0 : code))
       return
     }
+    if (shellLine.startsWith('am broadcast ')) {
+      return ok('Broadcast completed: result=0\n')
+    }
     if (shellLine.startsWith('mv -f ')) {
       // 推 jar 的原子替换：临时文件 → 最终文件名
       return ok('')
