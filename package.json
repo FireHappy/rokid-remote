@@ -27,7 +27,8 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "standalone": "node standalone/server.js"
   },
   "dsh": {
     "bundle": {
@@ -49,5 +50,8 @@
   },
   "dependencies": {
     "werift": "0.29.3"
+  },
+  "devDependencies": {
+    "react-dom": "^18.3.1"
   }
 }

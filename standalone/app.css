@@ -1,0 +1,30 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+  background: #f5f6f8;
+  color: #2c3138;
+}
+
+#root {
+  height: 100%;
+  overflow: auto;
+}
+
+/* 独立页面没有 DSH 主题变量时给一份浅色近似值 */
+#root {
+  --dsw-alias-bg-layer-1: rgba(127, 127, 127, 0.05);
+  --dsw-alias-border-l1: rgba(127, 127, 127, 0.16);
+  --dsw-alias-hairline: rgba(127, 127, 127, 0.1);
+  --dsw-alias-label-primary: #2c3138;
+  --dsw-alias-label-secondary: #8a919c;
+  --dsw-alias-label-tertiary: #b3bac4;
+  --dsw-alias-brand-primary: #4f8ef7;
+  --dsw-alias-state-success-primary: #3ecf8e;
+  --dsw-alias-state-warn-primary: #e8a33d;
+  --dsw-alias-state-error-primary: #e5484d;
+}

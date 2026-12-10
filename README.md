@@ -92,6 +92,20 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 把 `rokid-remote`（以及可选的 `rokid-remote-command-center`）加入 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
 本仓库以 `file:` 方式安装时，改完代码要重新 `pnpm install` 或直接覆盖 profile 的 `node_modules/rokid-remote/` 再重启。
 
+## 独立 Web 版（浏览器直开）
+
+不启动 DSH 也可以在本机浏览器里用完整面板（复用同一套 `/remote/*` 路由与 scrcpy/MRC 内核）：
+
+```sh
+npm install          # 需要 react-dom（devDependency）
+node standalone/server.js
+# 浏览器打开 http://127.0.0.1:45731
+```
+
+- 端口/宿主可用 `ROKID_REMOTE_WEB_PORT`、`ROKID_REMOTE_WEB_HOST` 覆盖。
+- 浏览器必须能连到本机服务；截图/录屏走浏览器 Canvas，scrcpy 画面走 WebCodecs，MRC 画面走本机宿主转发。
+- 同一台设备同一时刻只允许一个 MRC 观看端（设备端单 viewer）：独立 Web 版和 DSH 面板不要同时拉 MRC。
+
 ## 实时画面（scrcpy）
 
 不调用桌面 scrcpy 客户端，直接按协议跟设备说话（`src/scrcpy/session.js`）。
