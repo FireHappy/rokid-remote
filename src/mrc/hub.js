@@ -12,7 +12,7 @@ export class MrcHub {
   constructor(opts = {}) {
     this.log = opts.log ?? (() => {})
     this.graceMs = Number(opts.graceMs ?? process.env.ROKID_REMOTE_MRC_GRACE_MS ?? DEFAULT_GRACE_MS)
-    this.retryMs = Number(opts.retryMs ?? 3_000)
+    this.retryMs = Number(opts.retryMs ?? 800)
     this.retryMaxMs = Number(opts.retryMaxMs ?? 15_000)
     // 周期性 PLI 兜底：设备→宿主的 WebRTC 丢包/降级时，H.264 会一直花屏到下一个自然 IDR；
     // 定期请求新 IDR 让画面几秒内自愈（0 = 关闭）。
@@ -83,11 +83,11 @@ export class MrcHub {
     }
   }
 
-  async stop(serial) {
+  async stop(serial, reason = 'mrc-released') {
     const entry = this.entries.get(serial)
     if (!entry) return
     this._clearTimer(entry)
-    await this._release(entry)
+    await this._release(entry, reason)
   }
 
   async dispose() {
@@ -158,6 +158,8 @@ export class MrcHub {
       if (!current()) return
       if (state === 'connected') {
         entry.retryCount = 0
+        // 建连后立刻要一个 IDR：设备自然关键帧很稀疏，不等 5s keepalive，重连首帧更快。
+        this._requestKeyframe(entry)
         // 长跑兜底：设备编码器偶发降级/丢包时，定期请求新 IDR，几秒内自愈而不是一直花屏。
         this._armKeepalive(entry)
       }
@@ -183,7 +185,7 @@ export class MrcHub {
       // 上游异常断开（RTP 超时 / 设备侧重启）：在宽限期内自动重试，避免用户看到永久黑屏
       entry.state = 'retrying'
       this._broadcast(entry, JSON.stringify({ type: 'state', state: 'retrying' }))
-      this._scheduleRetry(entry)
+      this._scheduleRetry(entry, true)
     })
     try {
       await upstream.start()
@@ -200,13 +202,16 @@ export class MrcHub {
     }
   }
 
-  _scheduleRetry(entry) {
+  _scheduleRetry(entry, immediate = false) {
     if (entry.retryTimer || this.disposed) return
     if (!entry.clients.size) return
     this._clearTimer(entry)
     entry.retryCount += 1
-    // 指数退避：3s → 6s → 12s，封顶 retryMaxMs；设备重启/网络抖动时避免每 3s 打扰一次。
-    const delay = Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(entry.retryCount - 1, 3))
+    // 指数退避：0.8s → 1.6s → 3.2s → 6.4s → 12.8s（封顶 retryMaxMs）；首次断开立即重试一次，
+    // 设备短暂断流（producer 切换/网络抖动）时不用等退避。
+    const delay = immediate && entry.retryCount === 1
+      ? 0
+      : Math.min(this.retryMaxMs, this.retryMs * 2 ** Math.min(entry.retryCount - 1, 3))
     this.log(`[mrc-hub] retry serial=${entry.serial} in ${delay}ms (${entry.retryCount})`)
     entry.state = 'connecting'
     this._broadcast(entry, JSON.stringify({ type: 'state', state: 'connecting' }))
@@ -228,7 +233,7 @@ export class MrcHub {
     entry.releaseTimer.unref?.()
   }
 
-  async _release(entry) {
+  async _release(entry, reason = 'mrc-released') {
     this.entries.delete(entry.serial)
     if (entry.keepaliveTimer) {
       clearInterval(entry.keepaliveTimer)
@@ -239,7 +244,8 @@ export class MrcHub {
     entry.lastConfig = null
     const upstream = entry.upstream
     entry.upstream = null
-    this._broadcast(entry, JSON.stringify({ type: 'state', state: 'closed' }))
+    // 只有用户显式「停止投屏」才让所有窗口进入停止态；内部重启/切换的释放不能让窗口误以为用户点了停止。
+    this._broadcast(entry, JSON.stringify({ type: 'state', state: 'closed', reason }))
     for (const conn of entry.clients) {
       try {
         conn.close(1000, 'mrc-released')
