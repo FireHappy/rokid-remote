@@ -74,6 +74,29 @@ export function parseDeviceInfo(props) {
   }
 }
 
+/** 解析 `dumpsys battery`：level/scale/status/temperature/voltage → 电量概览 */
+export function parseBattery(text) {
+  const out = String(text || '')
+  const pick = (key) => {
+    const m = out.match(new RegExp(`^\\s*${key}:\\s*(-?\\d+)`, 'm'))
+    return m ? Number(m[1]) : null
+  }
+  const level = pick('level')
+  if (level === null) return null
+  const scale = pick('scale') || 100
+  const status = pick('status')
+  const percent = Math.max(0, Math.min(100, Math.round((level / (scale || 100)) * 100)))
+  return {
+    level,
+    scale,
+    percent,
+    status,
+    charging: status === 2 || status === 5,
+    temperature: pick('temperature'),
+    voltage: pick('voltage'),
+  }
+}
+
 /** 扫一遍 `DisplayDeviceInfo{...}` 行，按 uniqueId 建元数据表（owner 只在这类行里） */
 function parseDisplayDevices(text) {
   const byUniqueId = new Map()
@@ -399,7 +422,7 @@ export async function displayList(serial) {
  * 命令（其中 dumpsys display 输出很大）；几个页签各自轮询就会把 WiFi adb 通道打满，
  * 反过来挤占 scrcpy 视频流，甚至把 adb 连接挤掉线（device not found）。
  */
-export const DEVICE_TTL = { devices: 1000, info: 60_000, size: 30_000, displays: 10_000 }
+export const DEVICE_TTL = { devices: 1000, info: 60_000, size: 30_000, displays: 10_000, battery: 30_000 }
 
 /**
  * 设备概览：连接状态、详情、屏幕尺寸、Display 列表与目标 displayId。
@@ -482,12 +505,25 @@ export async function deviceState(serial, options = {}) {
   // 串口显示里拿不到 display 时，用 wm size 兜底成 display 0（与 master 默认 0 一致）
   if (!displays.length && size) displays = [{ id: 0, width: size.width, height: size.height }]
 
+  // 电量：30s 缓存，dumpsys battery 很轻但别让每个 2s 轮询都跑一次
+  let battery = valueOf('battery')
+  if (battery === undefined) battery = null
+  if (!fresh('battery')) {
+    try {
+      battery = parseBattery(await adbRaw(['shell', 'dumpsys', 'battery'], { serial: target, timeout: 8000 }))
+    } catch {
+      /* 电量取不到不影响主流程 */
+    }
+    battery = remember('battery', battery ?? null)
+  }
+
   return {
     ...base,
     info,
     model: info.model,
     size,
     displays,
+    battery,
     displayId: pickDisplayId(displays, config.displayId),
   }
 }

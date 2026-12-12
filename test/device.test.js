@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { parseDevices, parseWmSize, toPixels } from '../src/device.js'
+import { parseBattery, parseDevices, parseWmSize, toPixels } from '../src/device.js'
 import {
   parseDeviceInfo,
   parseDisplays,
@@ -256,4 +256,35 @@ test('stripBinaryPrefix：截掉 screencap 的 [Warning] 文本前缀', async ()
   assert.deepEqual(stripBinaryPrefix(prefixed), png)
   assert.deepEqual(stripBinaryPrefix(png), png)
   assert.deepEqual(stripBinaryPrefix(Buffer.from('garbage')), Buffer.from('garbage'))
+})
+
+test('parseBattery 解析 dumpsys battery 电量/充电态', () => {
+  const text = [
+    'Current Battery Service state:',
+    '  AC powered: false',
+    '  USB powered: true',
+    '  Wireless powered: false',
+    '  status: 2',
+    '  health: 2',
+    '  present: true',
+    '  level: 87',
+    '  scale: 100',
+    '  voltage: 4301',
+    '  temperature: 305',
+  ].join('\n')
+  const battery = parseBattery(text)
+  assert.equal(battery.level, 87)
+  assert.equal(battery.scale, 100)
+  assert.equal(battery.percent, 87)
+  assert.equal(battery.status, 2)
+  assert.equal(battery.charging, true)
+  assert.equal(battery.temperature, 305)
+  assert.equal(battery.voltage, 4301)
+})
+
+test('parseBattery 无 level 返回 null；scale 缺省按 100', () => {
+  assert.equal(parseBattery('Battery Service state: no level'), null)
+  const battery = parseBattery('level: 52')
+  assert.equal(battery.percent, 52)
+  assert.equal(battery.charging, false)
 })

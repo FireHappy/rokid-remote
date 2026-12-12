@@ -7,6 +7,7 @@
 
 ### Added
 - 独立 Web 版（`standalone/`）：`node standalone/server.js` 后浏览器直开面板，复用全部 `/remote/*` 路由与 scrcpy/MRC 内核，不依赖 DSH 宿主（`npm run standalone`）。
+- 设备状态显示电量：`/remote/state` 返回 `battery`（level/scale/percent/status/charging/temperature/voltage，30s 缓存），面板「设备 / SN」旁显示电量百分比，充电时带 ⚡。
 
 ### Fixed
 - 停止投屏后窗口轮询仍可能把 MRC 自动拉回来：轮询自动起流固定 `manual:false`，不再解锁用户「停止投屏」的闩锁，只有显式点「开始投屏」才恢复。
