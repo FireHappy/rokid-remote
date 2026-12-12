@@ -470,7 +470,7 @@ export async function deviceState(serial, options = {}) {
     devices,
   }
   if (stale) base.stale = true
-  if (!online) return { ...base, info: {}, model: '', size: null, displays: [], displayId: null }
+  if (!online) return { ...base, info: {}, model: '', size: null, displays: [], battery: null, displayId: null }
 
   let info = valueOf('info')
   if (info === undefined) info = parseDeviceInfo({})
