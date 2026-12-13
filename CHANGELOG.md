@@ -8,9 +8,16 @@
 ### Added
 - 独立 Web 版（`standalone/`）：`node standalone/server.js` 后浏览器直开面板，复用全部 `/remote/*` 路由与 scrcpy/MRC 内核，不依赖 DSH 宿主（`npm run standalone`）。
 - 设备状态显示电量：`/remote/state` 返回 `battery`（level/scale/percent/status/charging/temperature/voltage，30s 缓存），面板「设备 / SN」旁显示电量百分比，充电时带 ⚡。
+- 延迟 HUD 增加流分辨率（`1264×2780 · 上屏 p50 …`），是否被裁剪一眼可见。
+
+### Changed
+- 投屏画布改为「完整显示」：等比适配侧栏可用区域（横向 + 纵向双约束），长屏手机（如 1264×2780）不再因为只按宽度铺满而被侧栏截掉一截；「1:1」仍是逐像素查看并滚动。
 
 ### Fixed
 - 停止投屏后窗口轮询仍可能把 MRC 自动拉回来：轮询自动起流固定 `manual:false`，不再解锁用户「停止投屏」的闩锁，只有显式点「开始投屏」才恢复。
+- 适配 DSH 0.3：`ctx.connection.requestRejection` 已被移除，HTTP 路由/WS 升级改由宿主 WebServer 在入口完成鉴权；插件只在旧宿主上保留自己的围栏（主插件与命令中心一致）。
+- 左眼裁剪不再按 `EXTERNAL` 猜测：只认 3840×1200 左右并排的眼镜屏几何特征，单屏设备（普通手机）与外接显示器都直通完整画面。
+- `peerDependencies` 的 `dsh-client-locale` / `dsh-client-ui-slots` 抬到 `^0.3.0-rc.1`，否则 DSH 0.3 会以「不兼容」拒绝安装。
 
 ## [1.4.1] - 2026-12-10
 

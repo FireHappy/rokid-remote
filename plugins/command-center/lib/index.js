@@ -211,7 +211,13 @@ export function apply(ctx, config = {}) {
     }
   }, 'rokid-remote-command-center: rokid_remote_command tool')
 
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  // 同主插件：DSH 0.3 起 connection 不再提供 requestRejection，鉴权由 WebServer 在
+  // 路由前完成；旧宿主仍走插件围栏。
+  const connection = ctx.connection
+  const fence = (req) =>
+    typeof connection?.requestRejection === 'function'
+      ? connection.requestRejection(req) === undefined
+      : true
   const forbidden = (res) => writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
   const fail = (res, error) => {
     const code = error && error.code === 'missing-param' ? 'missing-param' : error && error.code === 'unknown-command' ? 'unknown-command' : 'internal'
