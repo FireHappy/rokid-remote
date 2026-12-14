@@ -97,27 +97,43 @@ test('parseDisplays 从 dumpsys display 提取多块 Display', () => {
   assert.deepEqual(parseDisplays('garbage'), [])
 })
 
-test('usableDisplays 只保留眼镜屏（存在时），没有眼镜屏则保留全部', () => {
+test('usableDisplays 暴露全部有效 display（内置/外接/虚拟）', () => {
   const mixed = [
     { id: 0, width: 1080, height: 1920, type: 'INTERNAL' },
     { id: 384, width: 3840, height: 1200, type: 'EXTERNAL' },
     { id: 419, width: 1920, height: 1080, type: 'VIRTUAL' },
     { id: 426, width: 3840, height: 1200, type: 'VIRTUAL' },
   ]
-  // 虚拟屏（kaleido VD、scrcpy 自建虚拟屏）不选；只留 HDMI 眼镜屏
-  assert.deepEqual(usableDisplays(mixed).map((item) => item.id), [384])
+  // 不再按眼镜屏裁剪：内置屏、虚拟屏都保留，供面板显式选择
+  assert.deepEqual(usableDisplays(mixed).map((item) => item.id), [0, 384, 419, 426])
   assert.deepEqual(
     usableDisplays([{ id: 0, width: 1080, height: 1920, type: 'INTERNAL' }, { id: 419, width: 1920, height: 1080, type: 'VIRTUAL' }]).map((item) => item.id),
-    [0],
+    [0, 419],
   )
   assert.deepEqual(usableDisplays([{ id: 0, width: 1080, height: 1920, type: 'INTERNAL' }]).map((item) => item.id), [0])
   assert.deepEqual(usableDisplays([{ id: 1, width: 3840, height: 1200 }]).map((item) => item.id), [1])
+  // 尺寸为 0 的占位屏仍过滤
+  assert.deepEqual(usableDisplays([{ id: 9, width: 0, height: 0, type: 'VIRTUAL' }]), [])
   assert.deepEqual(usableDisplays(null), [])
 })
 
 test('parseDisplays 兼容 displayId 行与无空格 x', () => {
   const text = ['displayId 1', ' real 1280x720', ''].join('\n')
   assert.deepEqual(parseDisplays(text), [{ id: 1, width: 1280, height: 720 }])
+})
+
+test('isGlassesDisplay 不把虚拟屏当眼镜屏（默认选屏仍落物理屏）', () => {
+  assert.equal(isGlassesDisplay({ id: 25, width: 3840, height: 1200, type: 'VIRTUAL' }), false)
+  assert.equal(isGlassesDisplay({ id: 41, width: 3840, height: 1200, type: 'EXTERNAL' }), true)
+  assert.equal(isGlassesDisplay({ id: 2, width: 3840, height: 1200 }), true)
+  // 虚拟屏 id 更小也不影响：默认仍取 EXTERNAL 物理眼镜屏
+  assert.equal(
+    pickDisplayId([
+      { id: 25, width: 3840, height: 1200, type: 'VIRTUAL' },
+      { id: 41, width: 3840, height: 1200, type: 'EXTERNAL' },
+    ]),
+    41,
+  )
 })
 
 test('pickDisplayId 配置优先（须存在），否则眼镜屏优先', () => {

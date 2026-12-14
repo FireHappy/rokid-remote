@@ -4,8 +4,8 @@
 //
 // 移植自 master_autotest（PySide6）的 device 模块：
 //   - 设备详情：SN / 名称 / 型号 / 厂商 / Android 版本 / SDK 版本（getprop 一次取全）
-//   - Display 列表：dumpsys display 解析，display_id 取面积最大的那一块（与 master
-//     get_display_info 的“取 width 最大”一致，可被 config 覆盖）
+//   - Display 列表：dumpsys display 解析，面板暴露全部有效 display；选哪块由
+//     pickDisplayId 决定（config 指定 > 眼镜屏 > 面积最大），可被 config 覆盖
 //   - IP:端口：connect 成功后写 ~/.rokid-remote/config.json，供下次解析与自动重连
 //
 // 注意：adb 可执行文件、配置路径都在调用时读环境变量，方便测试注入假 adb。
@@ -223,6 +223,8 @@ export const GLASSES_DISPLAY_SIZE = Object.freeze({ width: 3840, height: 1200 })
 export function isGlassesDisplay(display) {
   if (!display) return false
   if (display.type === 'EXTERNAL') return true
+  // 虚拟屏（scrcpy 自建 VD、kaleido/runtime 的 VD）即使 3840×1200 也不是物理眼镜屏
+  if (display.type === 'VIRTUAL') return false
   return (
     Number(display.width) === GLASSES_DISPLAY_SIZE.width &&
     Number(display.height) === GLASSES_DISPLAY_SIZE.height
@@ -235,19 +237,13 @@ export function isGlassesDisplay(display) {
  * 调用方每次都要重新算一遍——display id 不是常量。
  */
 /**
- * 面板只暴露"能用的屏"：存在眼镜屏（HDMI / 3840×1200）时只保留眼镜屏，
- * 其余的 内置屏/虚拟屏（如 kaleido 的 VD）是 scrcpy 用不上的，别让面板和会话去选。
- * 没有眼镜屏的普通设备照旧返回全部，不影响手机投屏。
+ * 面板暴露的 display 列表：全部有效 display（内置/外接/虚拟都保留）。
+ * 不再按「有眼镜屏就只留眼镜屏」裁剪——默认选哪块屏由 pickDisplayId 决定，
+ * 用户可以在面板里显式选择其它屏（含 scrcpy/MRC/runtime 创建的虚拟屏）。
  */
 export function usableDisplays(displays) {
   const list = Array.isArray(displays) ? displays : []
-  const usable = list.filter((item) => item && item.width > 0 && item.height > 0)
-  // 虚拟屏一律不选：kaleido 的 VD、scrcpy 自己创建的 3840×1200 虚拟屏都是会话产物，
-  // 不是用户要投的物理屏；真实眼镜屏是 HDMI EXTERNAL。
-  const physical = usable.filter((item) => item.type !== 'VIRTUAL')
-  const glasses = physical.filter((item) => isGlassesDisplay(item))
-  if (glasses.length) return glasses
-  return physical.length ? physical : usable
+  return list.filter((item) => item && item.width > 0 && item.height > 0)
 }
 
 export function pickDisplayId(displays, preferred) {
