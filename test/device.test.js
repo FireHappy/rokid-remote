@@ -288,3 +288,30 @@ test('parseBattery 无 level 返回 null；scale 缺省按 100', () => {
   assert.equal(battery.percent, 52)
   assert.equal(battery.charging, false)
 })
+
+test('resolveAdbBin：ROKID_REMOTE_ADB 覆盖优先，且与 adbBin 一致', async () => {
+  const { resolveAdbBin, adbBin } = await import('../src/device.js')
+  const old = process.env.ROKID_REMOTE_ADB
+  process.env.ROKID_REMOTE_ADB = '/tmp/fake-adb'
+  try {
+    assert.equal(resolveAdbBin(), '/tmp/fake-adb')
+    assert.equal(adbBin(), '/tmp/fake-adb')
+  } finally {
+    if (old === undefined) delete process.env.ROKID_REMOTE_ADB
+    else process.env.ROKID_REMOTE_ADB = old
+  }
+})
+
+test('resolveAdbBin：未覆盖时探测到可执行 adb（绝对路径或 PATH 兜底）', async () => {
+  const { resolveAdbBin } = await import('../src/device.js')
+  const old = process.env.ROKID_REMOTE_ADB
+  delete process.env.ROKID_REMOTE_ADB
+  try {
+    const bin = resolveAdbBin()
+    if (bin === 'adb') return // 仅 PATH 兜底也算通过
+    assert.ok(bin.startsWith('/'), '应当是绝对路径: ' + bin)
+    assert.ok((await import('node:fs')).existsSync(bin), '应当存在: ' + bin)
+  } finally {
+    if (old !== undefined) process.env.ROKID_REMOTE_ADB = old
+  }
+})

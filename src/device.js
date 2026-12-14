@@ -12,15 +12,58 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { accessSync, constants as fsConstants } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const execFileAsync = promisify(execFile)
 
+/** 候选 adb 路径：GUI 启动的宿主常常没有登录 shell 的 PATH（拿不到 /opt/homebrew、Android SDK），
+ *  这里按「Android SDK 环境变量 → 常见安装位置」探测，最后才回退 PATH 里的 adb。 */
+export function resolveAdbBin() {
+  const env = process.env.ROKID_REMOTE_ADB
+  if (env) return env
+  const isExecutable = (file) => {
+    try {
+      accessSync(file, fsConstants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const sdkRoots = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT]
+    .filter(Boolean)
+    .map((root) => join(String(root), 'platform-tools', 'adb'))
+  const candidates = [
+    ...sdkRoots,
+    join(homedir(), 'Library', 'Android', 'sdk', 'platform-tools', 'adb'),
+    '/opt/homebrew/bin/adb',
+    '/usr/local/bin/adb',
+  ]
+  for (const file of candidates) {
+    if (file && isExecutable(file)) return file
+  }
+  return 'adb'
+}
+
 /** adb 可执行文件（每次调用读环境变量，测试可随时替换） */
 export function adbBin() {
-  return process.env.ROKID_REMOTE_ADB || 'adb'
+  return resolveAdbBin()
+}
+
+/** 重启 adb server（仅 watchdog 连续重连失败时使用；会短暂影响同机其它 adb 使用者） */
+export async function adbServerRestart() {
+  const results = []
+  for (const args of [['kill-server'], ['start-server']]) {
+    try {
+      const out = await adbRaw(args, { timeout: 8000 })
+      results.push(String(out || '').trim())
+    } catch (error) {
+      results.push(String(error && error.message ? error.message : error))
+    }
+  }
+  return results.join(' | ')
 }
 
 /** 配置文件路径（ROKID_REMOTE_CONFIG 供测试覆盖） */
