@@ -97,7 +97,7 @@ test('parseDisplays 从 dumpsys display 提取多块 Display', () => {
   assert.deepEqual(parseDisplays('garbage'), [])
 })
 
-test('usableDisplays 暴露全部有效 display（内置/外接/虚拟）', () => {
+test('usableDisplays 暴露全部有效 display，但排除 scrcpy/MRC 自建虚拟屏', () => {
   const mixed = [
     { id: 0, width: 1080, height: 1920, type: 'INTERNAL' },
     { id: 384, width: 3840, height: 1200, type: 'EXTERNAL' },
@@ -115,6 +115,16 @@ test('usableDisplays 暴露全部有效 display（内置/外接/虚拟）', () =
   // 尺寸为 0 的占位屏仍过滤
   assert.deepEqual(usableDisplays([{ id: 9, width: 0, height: 0, type: 'VIRTUAL' }]), [])
   assert.deepEqual(usableDisplays(null), [])
+  // 我们自己投屏用的虚拟屏不列出来：否则眼镜尺寸的 3840×1200 会重复出现，
+  // 选中后还会形成「自己投自己」的循环；其它虚拟屏（RokidVD）保留
+  const withToolingVirtual = [
+    { id: 0, width: 1080, height: 1920, type: 'INTERNAL' },
+    { id: 25, width: 3840, height: 1200, type: 'VIRTUAL', owner: 'com.rokid.mrc.server', name: 'mrc-display-capture' },
+    { id: 26, width: 3840, height: 1200, type: 'VIRTUAL', name: 'scrcpy' },
+    { id: 39, width: 480, height: 380, type: 'VIRTUAL', owner: 'com.rokid.vdlauncher', name: 'RokidVD' },
+    { id: 60, width: 3840, height: 1200, type: 'EXTERNAL' },
+  ]
+  assert.deepEqual(usableDisplays(withToolingVirtual).map((item) => item.id), [0, 39, 60])
 })
 
 test('parseDisplays 兼容 displayId 行与无空格 x', () => {

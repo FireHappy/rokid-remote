@@ -241,9 +241,23 @@ export function isGlassesDisplay(display) {
  * 不再按「有眼镜屏就只留眼镜屏」裁剪——默认选哪块屏由 pickDisplayId 决定，
  * 用户可以在面板里显式选择其它屏（含 scrcpy/MRC/runtime 创建的虚拟屏）。
  */
+/**
+ * 是否是我们自己工具链创建的虚拟屏（scrcpy 的 VD、MRC 的 mrc-display-capture）。
+ * 这类屏会随投屏会话出现/消失，再作为「可用显示」列出来会让人误以为眼镜有多个，
+ * 选中后还会出现「自己投自己」的循环，故统一排除；其它虚拟屏（如 RokidVD）保留。
+ */
+function isToolingVirtualDisplay(display) {
+  if (!display || display.type !== 'VIRTUAL') return false
+  const owner = String(display.owner || '')
+  const name = String(display.name || '')
+  return /mrc|scrcpy/i.test(owner) || /mrc-display-capture|scrcpy/i.test(name)
+}
+
 export function usableDisplays(displays) {
   const list = Array.isArray(displays) ? displays : []
-  return list.filter((item) => item && item.width > 0 && item.height > 0)
+  return list.filter(
+    (item) => item && item.width > 0 && item.height > 0 && !isToolingVirtualDisplay(item),
+  )
 }
 
 export function pickDisplayId(displays, preferred) {
