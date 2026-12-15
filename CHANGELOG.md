@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- 连接弹框「连接」按钮在暗色主题下白底白字看不清：按钮文字改用 `light-dark(#f9fafb, #0f1115)` 与 `--dsw-alias-brand-primary` 反色（暗色主题该 token 是近白）。
+
 ## [1.5.0] - 2026-12-15
 
 ### Added
