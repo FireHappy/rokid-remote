@@ -221,7 +221,7 @@ test('deviceState：按字段缓存，页签轮询不会重复跑重命令', asy
     await deviceState('fake-serial', { cache, now: t0 + 5000 })
     const delta = calls().slice(afterFirst)
     assert.equal(delta.length, 1, '只有 devices 需要重查')
-    assert.deepEqual(delta[0], ['devices'])
+    assert.deepEqual(delta[0], ['devices', '-l'])
   } finally {
     for (const key of Object.keys(env)) delete process.env[key]
   }

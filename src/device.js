@@ -71,15 +71,19 @@ export function configPath() {
   return process.env.ROKID_REMOTE_CONFIG || join(homedir(), '.rokid-remote', 'config.json')
 }
 
-/** 解析 `adb devices` 输出：[{ serial, state }] */
+/** 解析 `adb devices` / `adb devices -l` 输出：[{ serial, state, model? }] */
 export function parseDevices(text) {
   const rows = []
   for (const line of String(text || '').split('\n')) {
     const trimmed = line.trim()
     if (!trimmed || trimmed.startsWith('List of devices') || trimmed.startsWith('*')) continue
-    const [serial, state] = trimmed.split(/\s+/)
+    const tokens = trimmed.split(/\s+/)
+    const serial = tokens[0]
     if (!serial) continue
-    rows.push({ serial, state: state || 'unknown' })
+    const modelToken = tokens.find((token) => token.startsWith('model:'))
+    const row = { serial, state: tokens[1] || 'unknown' }
+    if (modelToken) row.model = modelToken.slice('model:'.length).replace(/_/g, '-')
+    rows.push(row)
     }
   return rows
 }
@@ -308,7 +312,7 @@ export async function adbRaw(args, opts = {}) {
 
 /** 已连接设备列表 */
 export async function listDevices() {
-  const out = await adbRaw(['devices'])
+  const out = await adbRaw(['devices', '-l'])
   return parseDevices(out)
 }
 
