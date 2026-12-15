@@ -3,11 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.5.0] - 2026-12-15
 
 ### Added
 - 独立 Web 版（`standalone/`）：`node standalone/server.js` 后浏览器直开面板，复用全部 `/remote/*` 路由与 scrcpy/MRC 内核，不依赖 DSH 宿主（`npm run standalone`）。
-- 设备状态显示电量：`/remote/state` 返回 `battery`（level/scale/percent/status/charging/temperature/voltage，30s 缓存），面板「设备 / SN」旁显示电量百分比，充电时带 ⚡。
+- 设备状态显示电量：`/remote/state` 返回 `battery`（level/scale/percent/status/charging/temperature/voltage，30s 缓存），面板信息条显示电池图标与电量百分比。
 - 延迟 HUD 增加流分辨率（`1264×2780 · 上屏 p50 …`），是否被裁剪一眼可见。
 
 ### Changed
