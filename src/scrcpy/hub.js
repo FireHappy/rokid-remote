@@ -168,8 +168,11 @@ export class ScrcpyHub {
     })
     session.on('end', (info) => {
       const reason = info && info.reason
+      // 已被替换 / 静默停止的旧会话（refresh 的 reset、切屏时的旧会话）：不再广播 end，
+      // 也不触发自动重启——新会话已经（或即将由调用方）接上，旧会话收尾不能干扰它。
+      if (entry.session !== session) return
       this._broadcast(entry, 'text', JSON.stringify({ type: 'end', reason }))
-      if (entry.session === session) entry.session = null
+      entry.session = null
       if (this.disposed) return
       // 新会话从新的 IDR 开始：旧客户端需要再收一次 SPS/PPS 才能解码
       for (const conn of entry.clients) conn.needsParams = true
@@ -394,6 +397,31 @@ export class ScrcpyHub {
     // 不带 serial：逐个停，但 hub 保持可用（dispose 会把 disposed 置 true，
     // display 跟随、会话自动重启都会永久失效）
     for (const key of Array.from(this.entries.keys())) await this.stop(key)
+    return true
+  }
+
+  /**
+   * 「刷新」：静默重启该设备的投屏会话（客户端 WS 保持不动，新会话重新推 config / 关键帧）。
+   * 没有会话或没有客户端订阅时返回 false（没有可刷新的东西）。
+   */
+  async reset(serial) {
+    const entry = this.entries.get(serial)
+    if (!entry || !entry.clients.size) return false
+    const previous = entry.session
+    if (!previous) return false
+    if (entry.restartTimer) {
+      clearTimeout(entry.restartTimer)
+      entry.restartTimer = null
+    }
+    entry.session = null
+    for (const conn of entry.clients) conn.needsParams = true
+    await previous.stop({ silent: true }).catch(() => {})
+    try {
+      await this.ensure(serial, { displayId: previous.displayId })
+    } catch (error) {
+      this.log('[scrcpy] 刷新重启会话失败：' + (error instanceof Error ? error.message : String(error)))
+      this._scheduleRestart(entry, previous.displayId)
+    }
     return true
   }
 

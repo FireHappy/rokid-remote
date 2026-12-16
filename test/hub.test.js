@@ -274,6 +274,42 @@ test('ScrcpyHub：stop(serial) 给客户端发 end 并关闭连接', async () =>
   }
 })
 
+test('ScrcpyHub：reset(serial) 静默重启会话，客户端连接保持不断', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-reset-'))
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+
+  const hub = new ScrcpyHub({ adbBin: fakeAdb, serverJar, resolveDisplayId: () => 2 })
+  const conn = fakeConn()
+  try {
+    await hub.addClient('fake-serial', conn, { displayId: 2 })
+    await waitFor(() => conn.frames.length >= 1, 6000, '收到帧')
+    const entry = hub.entries.get('fake-serial')
+    const before = entry.session
+    const framesBefore = conn.frames.length
+    const ok = await hub.reset('fake-serial')
+    assert.equal(ok, true, '有会话有客户端时 reset 应返回 true')
+    assert.notEqual(entry.session, before, 'reset 后应换成新会话')
+    assert.equal(conn.closed, false, '刷新不能关闭客户端连接')
+    const ends = conn.texts.map((line) => JSON.parse(line)).filter((msg) => msg.type === 'end')
+    assert.equal(ends.length, 0, '静默重启不应给客户端发 end')
+    await waitFor(() => conn.frames.length > framesBefore, 6000, '重置后继续收帧')
+    assert.equal(await hub.reset('no-such-serial'), false, '没有会话时 reset 返回 false')
+  } finally {
+    await hub.stop().catch(() => {})
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
+
 test('ScrcpyHub：会话意外结束且仍有客户端时按显示屏自动重启', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-restart-'))
   const fakeAdb = path.join(dir, 'adb')

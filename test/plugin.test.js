@@ -129,6 +129,7 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
   assert.ok(routes.has('/remote/mrc'), '应注册 /remote/mrc')
   assert.ok(routes.has('/remote/mrc/start'), '应注册 /remote/mrc/start')
   assert.ok(routes.has('/remote/mrc/stop'), '应注册 /remote/mrc/stop')
+  assert.ok(routes.has('/remote/refresh'), '应注册 /remote/refresh')
 
   const port = await freePort()
   const server = http.createServer((req, res) => {
@@ -289,6 +290,42 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     const badConf = JSON.parse(readFileSync(configFile, 'utf8'))
     assert.equal(badConf.serial, '192.168.1.50:5555', '连接失败不得改写配置')
     assert.equal(badConf.host, '192.168.1.50')
+
+    // 「刷新」：设备在线时跳过 adb connect，不报错
+    process.env.FAKE_ADB_DEVICES = [
+      'List of devices attached',
+      'fake-serial\tdevice',
+      '192.168.1.50:5555\tdevice',
+      '',
+    ].join('\n')
+    const refreshOnline = await request(port, 'POST', '/remote/refresh', { serial: '192.168.1.50:5555' })
+    if (prevDevices === undefined) delete process.env.FAKE_ADB_DEVICES
+    else process.env.FAKE_ADB_DEVICES = prevDevices
+    assert.equal(refreshOnline.status, 200)
+    assert.equal(refreshOnline.json.ok, true)
+    assert.equal(refreshOnline.json.connected[0].ok, true)
+    assert.equal(refreshOnline.json.connected[0].skipped, true, '在线时应跳过 adb connect')
+
+    // 不在线时补一次 adb connect（成功）
+    process.env.FAKE_ADB_DEVICES = ['List of devices attached', ''].join('\n')
+    const refreshOffline = await request(port, 'POST', '/remote/refresh', { serial: '192.168.1.50:5555' })
+    if (prevDevices === undefined) delete process.env.FAKE_ADB_DEVICES
+    else process.env.FAKE_ADB_DEVICES = prevDevices
+    assert.equal(refreshOffline.status, 200)
+    assert.equal(refreshOffline.json.ok, true)
+    assert.equal(refreshOffline.json.connected[0].ok, true)
+    assert.notEqual(refreshOffline.json.connected[0].skipped, true, '不在线时必须真的 adb connect')
+
+    // 不在线且 adb connect 失败：接口仍 200，失败放在 connected[] 里（由客户端提示）
+    process.env.FAKE_ADB_DEVICES = ['List of devices attached', ''].join('\n')
+    process.env.FAKE_ADB_CONNECT_FAIL = '1'
+    const refreshFail = await request(port, 'POST', '/remote/refresh', { serial: '192.168.1.50:5555' })
+    delete process.env.FAKE_ADB_CONNECT_FAIL
+    if (prevDevices === undefined) delete process.env.FAKE_ADB_DEVICES
+    else process.env.FAKE_ADB_DEVICES = prevDevices
+    assert.equal(refreshFail.status, 200)
+    assert.equal(refreshFail.json.ok, true, '刷新接口本身成功返回，adb 失败放在 connected 结果里')
+    assert.equal(refreshFail.json.connected[0].ok, false)
   } finally {
     if (ws) {
       try {
