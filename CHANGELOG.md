@@ -6,7 +6,7 @@
 ## [Unreleased]
 
 ### Added
-- 面板「刷新」升级为「检查 adb 连接 + 重置投屏流」：新增 `POST /remote/refresh`，先看设备是否在线——在线则跳过 `adb connect`，不在线才补连；随后 scrcpy 会话静默重启（客户端 WebSocket 不断，新会话重新推 config/关键帧），MRC 上游在跑时请求新关键帧（PLI）。刷新中按钮文字保持「刷新」、图标旋转（0.8s linear infinite），结果在按钮下方提示 5 秒；返回 `connected[]` / `reset[]`，adb 失败不抛错。
+- 面板「刷新」升级为「检查 adb 连接 + 重置投屏流」：新增 `POST /remote/refresh`，先看设备是否在线——在线则跳过 `adb connect`，不在线才补连；随后 scrcpy 会话静默重启（客户端 WebSocket 不断，新会话重新推 config/关键帧），MRC 上游在跑时请求新关键帧（PLI）。刷新中按钮文字保持「刷新」、图标不动作；按钮有 hover / 按下的视觉反馈，结果在按钮下方提示 5 秒；返回 `connected[]` / `reset[]`，adb 失败不抛错。
 
 ## [1.5.1] - 2026-12-16
 
