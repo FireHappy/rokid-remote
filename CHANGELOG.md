@@ -3,9 +3,10 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.5.1] - 2026-12-16
 
 ### Changed
+- 面板信息条移除「已连接」与连接时长，只保留 SN / 电量 / 系统。
 - MRC 画面不再显示「重置」按钮（该按钮只重建 scrcpy 解码器，MRC 下无效）；MRC 覆盖层保留 截屏 / 录屏 / 启停投屏。
 
 ### Fixed
