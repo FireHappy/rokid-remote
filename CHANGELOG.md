@@ -5,6 +5,9 @@
 
 ## [Unreleased]
 
+### Changed
+- MRC 画面不再显示「重置」按钮（该按钮只重建 scrcpy 解码器，MRC 下无效）；MRC 覆盖层保留 截屏 / 录屏 / 启停投屏。
+
 ### Fixed
 - 连接弹框「连接」按钮在暗色主题下白底白字看不清：按钮文字改用 `light-dark(#f9fafb, #0f1115)` 与 `--dsw-alias-brand-primary` 反色（暗色主题该 token 是近白）。
 
