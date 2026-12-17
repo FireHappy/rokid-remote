@@ -3,10 +3,13 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.5.2] - 2026-12-17
 
 ### Added
-- 面板「刷新」升级为「检查 adb 连接 + 重置投屏流」：新增 `POST /remote/refresh`，先看设备是否在线——在线则跳过 `adb connect`，不在线才补连；随后 scrcpy 会话静默重启（客户端 WebSocket 不断，新会话重新推 config/关键帧），MRC 上游在跑时请求新关键帧（PLI）。刷新中按钮文字保持「刷新」、图标不动作；按钮有 hover / 按下的视觉反馈，结果在按钮下方提示 5 秒；返回 `connected[]` / `reset[]`，adb 失败不抛错。
+- 面板「刷新」升级为「检查 adb 连接 + 重置投屏流」：新增 `POST /remote/refresh`——设备在线则跳过 `adb connect`，不在线才补连；随后 scrcpy 会话静默重启（客户端 WebSocket 不断，新会话重新推 config / 关键帧），MRC 上游在跑时请求新关键帧（PLI）；返回 `connected[]` / `reset[]`，adb 失败不抛错。
+
+### Changed
+- 刷新结果在按钮下方提示 5 秒；刷新中文字保持「刷新」、图标不旋转；按钮增加 hover / 按下 的视觉反馈。
 
 ## [1.5.1] - 2026-12-16
 
