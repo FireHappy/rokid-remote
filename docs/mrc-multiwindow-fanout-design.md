@@ -1,8 +1,10 @@
 # MRC 多窗口共享投屏 · 开发设计文档
 
-> 状态：草案（待评审）｜日期：2026-12-09｜Owner：lead｜关联：DEV-013（实施）、DOCS-001（本文档）
+> 状态：已实施（v1.3.0 落地本地解码，v1.4.x–v1.5.x 补齐策略同步 / 停止闩锁 / 重连提速）｜原始设计 2026-12-09｜同步 2026-12-17｜Owner：lead｜关联：DEV-013（实施）、DOCS-001（本文档）
 >
 > 一句话：让 MRC 也走「宿主一份上游 + 本地 WS 分发」的模型，多个面板窗口共享 1 路 WiFi，彻底去掉 viewer 抢占与「黑一下恢复」。
+>
+> 实现与原始设计稿的差异见 [§11 实施结果](#11-实施结果2026-12-17-同步)，以代码为准。
 
 ## 1. 背景与目标
 
@@ -193,3 +195,16 @@ MRC 侧契约（不改）：`GET /status`、`POST /offer`、`GET /events`、`GET
 - MRC 路由与 helper：`lib/index.js:153-200`、`:503`、`:524`、`:599`、`:633`、`:666`、`:691`
 - 客户端 config/解码：`lib/client.js:564-576`
 - 现有 MRC 设计记录：`agent-workflow/memory/history/rokid-remote-mrc-video_2026-12-09.md`
+
+## 11. 实施结果（2026-12-17 同步）
+
+- **已实施**：v1.3.0 起默认本地解码——宿主用 werift 作为设备侧唯一 WebRTC viewer，经 `/remote/mrc/stream` WS 把 Annex-B AU 扇出给所有面板窗口，WebCodecs 解码到 canvas。实现位于 `src/mrc/upstream.js`、`src/mrc/rtp-h264.js`、`src/mrc/hub.js`；单测 `test/mrc-rtp-h264.test.js`、`test/mrc-hub.test.js`、`test/mrc-viewer.test.js`。
+- 与原始设计稿的差异（**以代码为准**）：
+  - **不再自动回退 iframe**（1.4.1 起）：WS 失败只提示并 300ms 重连；内嵌播放页仅在 localStorage `rokid-remote:mrc-local=0` 时手动使用（§4.5 的 `ROKID_REMOTE_MRC_SOURCE=iframe` / 失败 2 次自动回退未落地；§7 验收 #7 被此策略取代）。
+  - 可见性：隐藏窗口立即释放（WS 关闭 reason `hidden`）；v1.3.0 失焦仍占宽限，v1.4.0 起「可见（含失焦）持续刷新，仅隐藏释放」。
+  - 重连/保活：上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；客户端解码队列超 8 帧先丢 delta 并请求新 IDR；客户端 WS 断线固定 300ms 重连（仅可见且聚焦窗口）。
+  - 起流：`/remote/mrc/stream` 只带 `serial` 参数（无 `strategy`），只负责订阅；起流由面板轮询 `/remote/mrc` 后调 `/remote/mrc/start` 触发（幂等 + 同 serial 串行化 + 用户停止闩锁 `userStopped`，自动起流 `manual:false` 不拉起，只有点「开始投屏」`manual:true` 恢复）。
+  - 多窗口策略：以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威，轮询发现不一致就切换并提示。
+  - 新增 `POST /remote/refresh`：scrcpy 会话静默重启（客户端 WS 不断）、MRC 上游请求新关键帧（PLI）。
+  - 旧 `/remote/mrc/viewer*` 路由保留为回退/调试路径。
+- 真机验证（2026-12-09 起）：双窗口共享一路上游、切换策略/切回 scrcpy、停止闩锁、隐藏释放均已走通；`v1.5.2` 为本文档同步时的版本。

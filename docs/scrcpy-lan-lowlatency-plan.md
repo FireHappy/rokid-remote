@@ -103,3 +103,11 @@ app 渲染 → VirtualDisplay 合成 → MediaCodec 编码 → 传输(adb forwar
 1. 直连 TCP 是否作为默认（我会先把它设为配置 `scrcpyTransport=direct`，失败自动回退，你重启后就能体验）；
 2. 是否投入 P3 UDP（预计 1–2 天，收益主要是 p99 稳定）；
 3. UDP 分片是否投入（P3）与呈现收尾的优先级。
+
+---
+
+## 8. 实施状态（2026-12-17 同步）
+
+- 已实施：局域网直连 TCP（server 反向连回宿主），由 config `scrcpyTransport: "direct"` 开启，失败自动回退 adb（默认仍是 `adb`）；`/remote/scrcpy` 可见会话 `transport`。注意插件入口只读 config 的 `scrcpyTransport`，`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 session 时生效。
+- 已实施：客户端画布等比「完整显示」+「1:1」切换（1.2.0 / 1.5.0），不再只按宽度铺满。
+- 未做：§5 P1 的 rAF 对齐 / 离屏绘制、P2 编码参数二次调优、P3 UDP 传输、P4 外部测量。

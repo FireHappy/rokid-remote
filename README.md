@@ -4,47 +4,62 @@
 
 > 看见空间、控制视角、驱动交互。
 
-当前版本 **1.1.1**，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **1.5.2**，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 能力
 
 - **实时投屏**：scrcpy 3.3.4 H264 → WebCodecs `VideoDecoder` → canvas，默认 60fps、按 Display 原生分辨率编码；无 WebCodecs 时回退 adb 截屏轮询。
-- **局域网直连**：scrcpy server 反向连回宿主 TCP，跳过 `adb forward`，大幅降低延迟；失败自动回退 adb。
-- **设备管理**：设备发现、Display 动态跟随、IP/串口切换（事务式校验，失败可见）、掉线自动重连。
+- **MRC 备选源**：设备端 Rokid MRC 的 Rgb / Gray 投屏接入同一条画面管线——宿主用 werift 做设备侧唯一 WebRTC viewer，`/remote/mrc/stream` WS 扇出给所有面板窗口，WebCodecs 解码。
+- **局域网直连**：scrcpy server 反向连回宿主 TCP，跳过 `adb forward`，大幅降低延迟；失败自动回退 adb（配置 `scrcpyTransport: "direct"` 开启）。
+- **设备管理**：`adb devices -l` 设备发现（下拉显示 `型号 • serial`）、Display 动态跟随、IP:端口连接弹框、SN 一键复制、电量/系统信息条、刷新（检查 adb 连接 + 重置投屏流 + 请求新关键帧）、掉线自动重连（含 adb server 自愈）。
 - **交互注入**：点击/滑动/按键注入；单击画面进入「相机接管」，之后左键=设备端鼠标、右键拖拽旋转、WASD/QE 移动、滚轮、R 归位、双击 Space 退出。
 - **UXR 桥**：设备端 `RokidRemote` 服务（WS，默认 47654）：`camera.* / viewer.* / sdk.* / input.* / test_mode.*`。
 - **命令中心**：独立插件 `rokid-remote-command-center`，命令注册表 + 侧栏可视化 + agent 工具共用同一份命令。
+- **独立 Web 版**：`node standalone/server.js` 后浏览器直开完整面板，不依赖 DSH 宿主（`npm run standalone`）。
 
 ## 组成
 
 | 部分 | 位置 | 职责 |
 |---|---|---|
-| 服务端 | `lib/index.js` | `/remote/*` 路由：设备状态、截屏、tap/swipe/key、桥透传、Display 切换、scrcpy 流与控制 WS、5s 自动重连（5/10/20/30s 退避） |
+| 服务端 | `lib/index.js` | `/remote/*` 路由与 WS 升级：设备状态、截屏、tap/swipe/key、刷新、桥透传、Display 切换、scrcpy 流/控制 WS、MRC 起停与流 WS；adb watchdog（5s 检查、5/10s 退避、连续 3 次失败重启 adb server） |
 | 设备层 | `src/device.js` | adb 封装（设备发现、详情、Display、配置持久化、截屏、坐标换算、输入注入、connect 输出校验） |
 | scrcpy | `src/scrcpy/` | scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、AU 组装、触摸注入、display_id 选择、直连传输 |
-| 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启 |
-| WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包 |
+| 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
+| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（多窗口 fanout、90s 宽限、PLI 关键帧请求、断线退避重连） |
+| WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包；HTTP 流与 MRC 流/控制共用 |
 | 控制通道 | `src/bridge.js` + `src/ws.js` | 桥协议校验、`adb forward` 通道、探活/状态；错误区分 `bridge-no-listener / bridge-timeout / bridge-unreachable` |
-| 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备详情、Display 下拉、IP:端口连接、投屏/控制、截屏/录屏 |
+| 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
 | 命令中心 | `plugins/command-center/` | 独立插件：命令注册表、侧栏运行、`rokid_remote_command` 工具 |
+| 独立 Web | `standalone/` | 最小 cordis shim + 本机 HTTP 服务：复用 `lib/index.js` 的 `/remote/*` 路由，浏览器直开面板 |
 
 ## 路由
 
 ```text
-GET  /remote/state?serial=         → { device, bridge }
-                                    device: connected / serial / ip / port / info / size / displays / displayId / stale
+GET  /remote/state?serial=         → { ok, device, bridge, adb }
+                                    device: connected / serial / ip / port / info / model / size / displays / displayId / battery / devices / stale
+                                    battery: { level, scale, percent, status, charging, temperature, voltage }（30s 缓存）
+                                    adb: watchdog 状态 { fails, state, restarts, lastError, lastAt }
 GET  /remote/screenshot?serial=    → image/png（兜底通道）
 POST /remote/tap        {x,y,normalized?,serial?}
 POST /remote/swipe      {from,to,durationMs}
 POST /remote/key        {keycode}
 POST /remote/connect    {serial} 或 {host,port}   → 事务式：connect 校验 + 在线校验后才写配置；
                                                     切换成功会停掉旧设备会话，失败返回 502 且不留半截配置
+POST /remote/refresh    {serial?}  → 在线则跳过 adb connect，不在线才补连；scrcpy 会话静默重启（客户端 WS 不断）；
+                                     MRC 上游在跑时请求新关键帧（PLI）；返回 { ok, serial, connected[], reset[] }
 POST /remote/display    {displayId,serial?}       → 保存 displayId 并停掉该设备旧投屏会话
 GET  /remote/scrcpy                → { sessions: [{serial, transport, scid, width, height, displayId, clients, frames, bytes, ...}] }
 POST /remote/scrcpy/stop           → 停会话 {serial?}
-GET  /remote/mrc                   → MRC 状态（LAN 直连设备 18080，不经 adb forward）
-POST /remote/mrc/start  {strategy?} → 广播起流（com.rokid.mrc.server.CAST_CONTROL，strategy=rgb|gray），成功后停掉同设备 scrcpy 会话
-POST /remote/mrc/stop              → 广播停流
+GET  /remote/mrc                   → MRC 状态（LAN 直连设备 18080，不经 adb forward；含 userStopped 闩锁）
+POST /remote/mrc/start  {strategy?:'rgb'|'gray', manual?, serial?}
+                                    → 幂等起流（广播 com.rokid.mrc.server.CAST_CONTROL，strategy=rgb|gray），成功后停掉同设备 scrcpy 会话；
+                                      非 manual 起流在用户已停止时返回 { ok:false, stopped:true }，不自动拉起
+POST /remote/mrc/stop   {serial?, latch?}          → 广播停流 + 拆本地 hub 上游；latch!==false 时落用户停止闩锁
+GET  /remote/mrc/viewer                            → 回退路径：同源反代设备端 /video 页
+GET  /remote/mrc/viewer/status
+POST /remote/mrc/viewer/offer                      → /status、/offer 透传（仅 mrcLocal=false 时使用）
+WS   /remote/mrc/stream?serial=                    → 下行：{type:'config', codec, width, height, ...} 文本 + [1 字节 key 标记|Annex-B AU] 二进制
+                                                    上行：{type:'refresh'} → RTCP PLI 请求新 IDR
 POST /remote/bridge     {tool,args}          → 校验后转发测试桥；错误码 bad-tool/bad-args→400，
                                               not-configured→503，timeout→504，其它桥错→502
 POST /remote/bridge/connect    {port?,remotePort?,serial?}
@@ -57,7 +72,7 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
                                   → 其它二进制帧原样交给 scrcpy 控制 socket
 ```
 
-全部走宿主连接认证围栏（`ctx.connection.requestRejection`）。
+路由与 WS 升级由宿主 WebServer 在入口统一鉴权（DSH 0.3 起 `ctx.connection.requestRejection` 已移除）；旧宿主上插件保留自己的 `fence(req)` 围栏。
 
 ## 配置
 
@@ -72,14 +87,22 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 | `ROKID_REMOTE_MAX_SIZE` | scrcpy 视频长边像素上限（0=原生分辨率） | `0` |
 | `ROKID_REMOTE_BIT_RATE` | 视频码率（bps） | `12000000` |
 | `ROKID_REMOTE_MAX_FPS` | 帧率上限 | `60` |
-| `ROKID_REMOTE_SCRCPY_TRANSPORT` | scrcpy 传输方式：`adb` / `direct` | 读 config 的 `scrcpyTransport`，再回退 `adb` |
+| `ROKID_REMOTE_SCRCPY_TRANSPORT` | scrcpy 传输方式（仅直接构造 session 时生效；插件入口 `lib/index.js` 只读 config 的 `scrcpyTransport`） | `adb` |
 | `ROKID_REMOTE_SCRCPY_SERVER` | scrcpy-server jar 路径 | 仓库 `vendor/scrcpy-server`（direct 模式用 `vendor/scrcpy-server-direct`） |
 | `ROKID_REMOTE_SCRCPY_VERSION` | server 版本串（须与 jar 一致） | `3.3.4` |
 | `ROKID_REMOTE_DEBUG` | 打开 scrcpy/流/重连日志 | 关 |
+| `ROKID_REMOTE_MAX_CLIENTS` | 同一 scrcpy 会话最多客户端数（0=不限） | `0` |
+| `ROKID_REMOTE_TCP_HOST` | direct 模式宿主监听地址 | 按设备 IP 前 3 段选网卡 |
+| `ROKID_REMOTE_MRC_PORT` | 设备端 MRC HTTP/WebRTC 端口 | `18080` |
+| `ROKID_REMOTE_MRC_GRACE_MS` | MRC 最后一窗离开后的上游宽限期 | `90000` |
+| `ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS` | MRC 观看中周期性 PLI 间隔（0=关闭） | `5000` |
+| `ROKID_REMOTE_WEB_PORT` | 独立 Web 版端口（`standalone/server.js`） | `45731` |
+| `ROKID_REMOTE_WEB_HOST` | 独立 Web 版监听地址 | `127.0.0.1` |
 
 `~/.rokid-remote/config.json` 记录 `{ serial, host, port, displayId, bridgePort, bridgeRemotePort, scrcpyTransport }`：
 侧栏「连接」写入 host/port/serial；Display 下拉写入 displayId；`/remote/connect` 成功后才落盘。
-服务端每 5s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 5/10/20/30s 退避）。
+服务端每 5s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 5s → 10s 退避）；
+连续 3 次失败自动 `adb kill-server` + `start-server` 重建（30s 内最多一次），状态在 `/remote/state` 的 `adb` 字段。
 
 ## 安装（桌面 profile）
 
@@ -90,7 +113,7 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 ```
 
 把 `rokid-remote`（以及可选的 `rokid-remote-command-center`）加入 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
-本仓库以 `file:` 方式安装时，改完代码要重新 `pnpm install` 或直接覆盖 profile 的 `node_modules/rokid-remote/` 再重启。
+当前桌面 profile 以 `link:` 方式安装（`"rokid-remote": "link:/Users/chenlin/Documents/GitHub/rokid-remote"`，`node_modules/rokid-remote` 是指向仓库的软链）：改完代码在 DSH 里重载 bundle 即可生效；`file:` 是拷贝安装，改完需重新 `pnpm install` 或直接覆盖 profile 的 `node_modules/rokid-remote/` 再重启。
 
 ## 独立 Web 版（浏览器直开）
 
@@ -104,7 +127,7 @@ node standalone/server.js
 
 - 端口/宿主可用 `ROKID_REMOTE_WEB_PORT`、`ROKID_REMOTE_WEB_HOST` 覆盖。
 - 浏览器必须能连到本机服务；截图/录屏走浏览器 Canvas，scrcpy 画面走 WebCodecs，MRC 画面走本机宿主转发。
-- 同一台设备同一时刻只允许一个 MRC 观看端（设备端单 viewer）：独立 Web 版和 DSH 面板不要同时拉 MRC。
+- MRC 由宿主进程作为设备侧唯一 viewer（设备端单 viewer）：独立 Web 版与 DSH 面板是两个宿主进程，不要同时对同一设备拉 MRC。
 
 ## 实时画面（scrcpy）
 
@@ -115,7 +138,7 @@ node standalone/server.js
 - `adb`（默认）：`adb push` → `adb forward` → `adb shell app_process` 起 server，宿主经 forward 连 video/control 两条 socket。
 - `direct`（局域网低延迟）：宿主 `net.Server` 监听临时端口，server 用 `tcp_host=<宿主 LAN IP> tcp_port=<port>` 反向连回（video → control）。跳过 forward，延迟显著下降（实测 p50 31.5→12.1ms、p95 196→33ms）；失败自动回退 adb。
 
-切换方式：`~/.rokid-remote/config.json` 写 `scrcpyTransport: "direct"`，或 `ROKID_REMOTE_SCRCPY_TRANSPORT=direct`。要求宿主与设备同网段（宿主按设备 IP 前 3 段选网卡）。
+切换方式：`~/.rokid-remote/config.json` 写 `scrcpyTransport: "direct"`（插件入口只读这里；`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 session 时生效）。要求宿主与设备同网段（宿主按设备 IP 前 3 段选网卡）。
 
 **握手细节：**
 
@@ -127,23 +150,24 @@ node standalone/server.js
 
 `send_frame_meta=true` 时每包带 `[8B PTS][4B size]`，宿主按 meta 切帧（不再等下一帧首 NAL，省 1 帧）；SPS/PPS 随关键帧解析并缓存，晚加入的客户端在首个关键帧前补发参数集。
 
-**多屏 / 眼镜屏**：`/remote/state` 用 `dumpsys display` 列出 Display，默认选**眼镜屏**——`type EXTERNAL` 或 3840×1200 那块（HDMI「Rokid Max 3」），其次按面积最大兜底。眼镜屏 id 会随插拔/场景变化，hub 每 3s 复查、连续两次指向新屏才重开会话（防抖）。侧栏下拉可手动指定，写入 config 的 displayId 优先（不存在时自动回退动态选屏）。
+**多屏 / 眼镜屏**：`/remote/state` 用 `dumpsys display` 列出 Display；面板「显示」下拉列出全部有效屏（内置 / 外接 / 虚拟），只排除工具链自建的虚拟屏（owner 或 name 含 `mrc` / `scrcpy` 的 VIRTUAL 屏，避免 3840×1200 重复出现和「自己投自己」）；虚拟屏标「（虚拟）」，3840×1200 的眼镜屏标「（眼镜）」。**默认**仍选**眼镜屏**——`type EXTERNAL` 或 3840×1200 那块（HDMI「Rokid Max 3」），其次按面积最大兜底；config 的 displayId 且当前真实存在时优先。眼镜屏 id 会随插拔/场景变化，hub 每 3s 复查、连续两次指向新屏才重开会话（防抖）。画布改为等比「完整显示」（横向 + 纵向双约束），「1:1」逐像素查看并可滚动。
 
-**立体屏裁剪**：3840×1200 的眼镜屏只编码左眼 1920×1200（`crop=1920:1200:0:0`），带宽减半；客户端画左半，触摸/指针坐标按左半折算。
+**立体屏裁剪**：只对 3840×1200 的左右并排眼镜屏裁左眼 1920×1200（`crop=1920:1200:0:0`），带宽减半；客户端画左半，触摸/指针坐标按左半折算；单屏设备与外接显示器直通完整画面。
 
 **截屏 / 录屏**（画面右下角悬浮按钮）：截屏从 canvas `toBlob('image/png')`，无 WebCodecs 时走 `/remote/screenshot`；录屏 `canvas.captureStream(30)` + `MediaRecorder` → WebM。
 
 ## 实时画面（MRC 备选源）
 
-侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项，用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
+侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项（选项带分辨率 `MRC · Rgb · 1920×1200`），用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
 
-- 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）。
-- 画面：面板内嵌 `http://<设备IP>:18080/video`（纯视频页：无 UI、无黑边），MRC 服务端自己编码/合层，不经过 scrcpy 的虚拟屏采集。面板侧通过同源反代 `GET /remote/mrc/viewer` 加载该页（端点已改写、SSE 关闭走轮询），因此右下角与 scrcpy 一致提供 **重置 / 截屏 / 录屏**；「显示」下拉里的 MRC 选项显示为 `MRC · Gray · 1920×1200`。
-- 停流：点「停止投屏」或切回 scrcpy 时发 `--ez start false`，同时拆掉本地上游并落「用户停止」闩锁——窗口轮询/回前台不会再把流拉起，只有点「开始投屏」恢复；`/status` 里可看到 `state/width/height/strategy`。启动/关闭过程中按钮显示「启动中…/关闭中…」且不可交互，状态条以设备真实状态为准（`空闲` 即停止完成）。
+- 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）；`/remote/mrc/start` 幂等（设备已在同策略推流时复用，不再广播重启）并按 serial 串行化，成功后停掉同设备 scrcpy 会话。
+- 画面（v1.3.0+ 默认）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 扇出给所有面板窗口，WebCodecs 解码到 canvas；设备端 MRC 自己编码/合层，不经过 scrcpy 的虚拟屏采集。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`），失焦仍走宽限。
+- 稳定性：上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅可见且聚焦的窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；解码队列超 8 帧先丢 delta 并请求新 IDR。
+- 停流：点「停止投屏」或切回 scrcpy 时发 `--ez start false`，同时拆掉本地 hub 上游并落「用户停止」闩锁——窗口轮询 / 回前台 / 多窗口自动起流都不会再把流拉起（`/remote/mrc` 的 `userStopped` 可见），只有点「开始投屏」（`manual:true`）恢复；`/remote/mrc` 里可看到 `state/width/height/strategy`。启动/关闭过程中按钮显示「启动中…/关闭中…」且不可交互，状态条以设备真实状态为准（`空闲` 即停止完成）。
+- 多窗口策略：以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威；轮询发现真实策略与自己的选择不一致就切换并提示「已同步」。
+- 回退路径：内嵌播放页 `http://<设备IP>:18080/video` 经同源反代 `GET /remote/mrc/viewer` 加载（端点改写、SSE 关闭、500ms 轮询兜底），只在 localStorage `rokid-remote:mrc-local` 设为 `0`（禁用本地流）时使用；WS 断线不再自动回退 iframe，避免两个 viewer 互踢。
 - 前提：设备上的 MRC Server 需包含 release 版 `CAST_CONTROL` 广播接收器与 `/video` 路由（1.5.x 起，见 MRC 仓库 `feat/mrc-video-only`）；不满足时下拉会显示「MRC 画面不可用」并保留 scrcpy 路径。
-- 本地解码（v1.3.0+）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 扇出给所有面板窗口，WebCodecs 解码到 canvas；内嵌播放页只在 `mrcLocal=false`（禁用本地流）时使用，WS 断线固定 300ms 重连、不再自动回退 iframe。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限，隐藏窗口立即释放。
-- 稳定性：起流幂等 + 同 serial 串行化（多窗口同时接流只广播一次）；上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅聚焦窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活，丢包/降级几秒内自愈（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）。
-- 延迟：设备 /status 实测 `cameraImageLatencyMs≈72`、`unityCompositeLatencyMs≈7.6`；本链路只增加 depacketize（~2ms）+ 本地 WS（<1ms）+ 硬件解码。面板 `decodeQueueSize` 超 8 帧先丢 delta 并请求新 IDR，避免队列越堆越慢；再进一步降延迟要动设备端编码/合层（见 DEV-013 设计文档）。
+- 延迟：设备 /status 实测 `cameraImageLatencyMs≈72`、`unityCompositeLatencyMs≈7.6`；本链路只增加 depacketize（~2ms）+ 本地 WS（<1ms）+ 硬件解码。更细的方案选型与实测见 [docs/mrc-multiwindow-fanout-design.md](docs/mrc-multiwindow-fanout-design.md)。
 
 ## 交互与相机接管
 
@@ -210,7 +234,7 @@ adb logcat -s Unity | grep -iE "MouseEventInput|VirtualController|OnTouchEvent"
 
 ## 状态与已知限制
 
-v1.0.0：投屏（adb + 局域网直连）、交互注入、相机接管、桥通道、设备管理与重连、命令中心均已可用。
+v1.5.2：scrcpy 与 MRC 双源投屏（MRC 本地解码 + 多窗口共享）、设备下拉与信息条（SN 复制 / 电量 / 系统）、刷新（adb 连接检查 + 投屏流重建）、显示来源下拉、画布适配 / 1:1、独立 Web 版、交互注入、相机接管、桥通道、命令中心均已可用。
 
 已知限制：
 
@@ -218,3 +242,4 @@ v1.0.0：投屏（adb + 局域网直连）、交互注入、相机接管、桥�
 - 无键盘注入；测试模式 UI 未做。
 - 眼镜屏截图受 `FLAG_SECURE` 影响可能全黑，请以投屏流为准。
 - 设备端需安装含 `RokidRemote` 模块的 SDK 构建（47654 才会监听）。
+- MRC 依赖设备端 MRC Server 1.5.x（含 `CAST_CONTROL` 与 `/video`）；独立 Web 版与 DSH 面板不要同时拉同一台设备 MRC。
