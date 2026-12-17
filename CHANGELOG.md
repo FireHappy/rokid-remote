@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- adb 断线恢复后重连慢（投屏已恢复但面板长时间显示 SN — / 型号「设备」）：`/remote/state` 发现设备离线、MRC 上游建连成功时立即触发 adb 重连；watchdog 轮询 5s→2s、失败退避 5s/10s→2s/4s；getprop 空结果只缓存 2s 重试（不再钉 60s）；`POST /remote/refresh` 成功后清设备状态缓存。
+
 ## [1.5.2] - 2026-12-17
 
 ### Added

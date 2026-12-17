@@ -19,6 +19,8 @@ export class MrcHub {
     this.keepaliveMs = Number(opts.keepaliveMs ?? process.env.ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS ?? 5_000)
     this.resolveBase = opts.resolveBase ?? (() => null)
     this.createUpstream = opts.createUpstream ?? ((base) => new MrcUpstream({ base, log: this.log }))
+    // 上游 WebRTC 建连成功时回调（宿主据此立刻踢 adb 重连：投屏走 HTTP，常比 adb 先恢复）
+    this.onConnected = opts.onConnected ?? (() => {})
     this.entries = new Map()
     this.disposed = false
   }
@@ -158,6 +160,11 @@ export class MrcHub {
       if (!current()) return
       if (state === 'connected') {
         entry.retryCount = 0
+        try {
+          this.onConnected(entry.serial)
+        } catch {
+          /* 回调失败不影响投屏 */
+        }
         // 建连后立刻要一个 IDR：设备自然关键帧很稀疏，不等 5s keepalive，重连首帧更快。
         this._requestKeyframe(entry)
         // 长跑兜底：设备编码器偶发降级/丢包时，定期请求新 IDR，几秒内自愈而不是一直花屏。

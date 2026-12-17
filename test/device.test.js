@@ -227,6 +227,54 @@ test('deviceState：按字段缓存，页签轮询不会重复跑重命令', asy
   }
 })
 
+test('deviceState：getprop 拿到空结果不会缓存 60s，设备恢复后 SN 很快回填', async () => {
+  const { chmodSync, mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { deviceState } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-device-info-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeAdbScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-adb.mjs')
+  const fakeServerScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-server.mjs')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_ARGV: path.join(dir, 'argv.jsonl'),
+    ROKID_REMOTE_ADB: fakeAdb,
+  }
+  writeFileSync(env.FAKE_ADB_ARGV, '')
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  const props = [
+    '[ro.boot.serialno]: [RECOVER123]',
+    '[ro.product.name]: [station3]',
+    '[ro.product.model]: [RG-station3]',
+    '[ro.build.version.release]: [16]',
+    '',
+  ].join('\n')
+  try {
+    // 断线边缘：devices 还报 online，getprop 却是空的
+    process.env.FAKE_ADB_PROPS = ' '
+    const t0 = Date.now()
+    const cache = new Map()
+    const first = await deviceState('fake-serial', { cache, now: t0 })
+    assert.equal(first.connected, true)
+    assert.equal(first.info.sn, '', '空 getprop 当次读出空信息')
+
+    // 设备恢复：不能因为「空结果被缓存 60s」还显示 SN —
+    process.env.FAKE_ADB_PROPS = props
+    const recovered = await deviceState('fake-serial', { cache, now: t0 + 3000 })
+    assert.equal(recovered.info.sn, 'RECOVER123', '空 info 不能缓存满 60s')
+    assert.equal(recovered.model, 'RG-station3')
+  } finally {
+    delete process.env.FAKE_ADB_PROPS
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
+
 test('connect：adb 输出 failed to connect 时判失败且不写配置', async () => {
   const { chmodSync, mkdtempSync, readFileSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')

@@ -533,12 +533,15 @@ export async function deviceState(serial, options = {}) {
   if (info === undefined) info = parseDeviceInfo({})
   if (!fresh('info')) {
     try {
-      info = parseDeviceInfo(parseGetprop(await adbRaw(['shell', 'getprop'], { serial: target, timeout: 15000 })))
+      const next = parseDeviceInfo(parseGetprop(await adbRaw(['shell', 'getprop'], { serial: target, timeout: 15000 })))
+      // 空结果多半是 adb 断线边缘的失败响应（devices 还显示 online，getprop 已经空/失败）：
+      // 不把空结果缓存满 60s，只留 2s 就重试，设备恢复后 SN/型号/系统很快回填。
+      if (next.sn || next.model) info = remember('info', next)
+      else if (slot) slot.info = { at: now - ttl.info + 2000, value: info }
     } catch {
-      /* 部分属性取不到不影响主流程 */
+      // getprop 失败（adb 刚断/刚连上）：同上，2s 后重试，不把空结果钉 60s
+      if (slot) slot.info = { at: now - ttl.info + 2000, value: info }
     }
-    // 失败也写入缓存：否则 adb 抖一下，每个页签每 2s 都会再撞一次 getprop
-    info = remember('info', info)
   }
 
   let size = valueOf('size')

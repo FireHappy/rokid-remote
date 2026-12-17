@@ -236,6 +236,16 @@ test('hub: connected 后武装周期 PLI 保活', async () => {
   assert.equal(hub.entries.has('serial-1'), false)
 })
 
+test('hub: 上游 connected 时回调 onConnected（宿主据此立刻踢 adb 重连）', async () => {
+  const connected = []
+  const { hub, upstreams } = makeHub({ onConnected: (serial) => connected.push(serial) })
+  hub.subscribe('serial-1', makeConn())
+  await tick()
+  upstreams[0].emit('state', 'connected')
+  assert.deepEqual(connected, ['serial-1'])
+  await hub.dispose()
+})
+
 test('hub: 上游异常关闭后指数退避重试（retryCount 递增）', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
