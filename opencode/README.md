@@ -15,7 +15,7 @@ Rokid Remote 的 **OpenCode 插件**（服务端 + 桌面 GUI 面板），复用
 | 本机宿主 | `host.mjs` | 进程内单例 + 引用计数 + 保活（默认保活，插件热重载不重置投屏会话）；只在同进程复用宿主（`/__rokid-host` 校验 pid），其它进程占用端口时顺延 |
 | Agent 工具 | `tools.mjs` | `rokid_remote`（设备/投屏/桥）与 `rokid_remote_command`（命令中心），代理到本机 `/remote/*` |
 | RPC | `rpc.mjs` | `rokid-remote.status` → `{ ok, url, port, reused }`，供 GUI 面板获取内嵌地址 |
-| Desktop GUI | `gui/plugin.toml`、`gui/init.js` | 命令 `/rokid-remote`：RPC 取宿主地址 → `Browser.OpenAsync` 在会话侧栏浏览器页签打开 Web 面板（输入转发可靠）；「重新加载 Rokid Remote 面板」重载页签；跟随 OpenCode 明暗主题 |
+| Desktop GUI | `gui/plugin.toml`、`gui/init.js` | 侧栏「Rokid Remote」面板入口（选中后自动 `Browser.OpenAsync` 打开浏览器页签并收起自身，失败面板内重试/系统浏览器）+ 命令 `/rokid-remote` +「重新加载 Rokid Remote 面板」；跟随 OpenCode 明暗主题 |
 
 本机 Web 宿主由 `lib/local-host.js` 实现，独立 Web 版（`standalone/server.js`）与 OpenCode 插件共用同一份代码；`lib/local-host.js` 同时挂载主插件路由与命令中心路由。
 
@@ -54,8 +54,8 @@ OpenCode 会自动发现 `~/.config/opencode/plugins/` 下的插件目录（服�
 
 ### 桌面 GUI 面板
 
-- 命令面板 / 斜杠命令 `/rokid-remote`，或命令面板执行 **打开 Rokid Remote 面板**。
-- 命令执行时调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Browser.OpenAsync` 在**会话侧栏浏览器页签**打开该页面（URL 带 `?theme=dark|light` 跟随 OpenCode 当前主题，`Theme.Changed` 时自动重新导航）。
+- 侧栏「+」菜单里的 **Rokid Remote** 面板，或命令面板 / 斜杠命令 `/rokid-remote`。
+- 选中面板或执行命令时调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Browser.OpenAsync` 在**会话侧栏浏览器页签**打开该页面（URL 带 `?theme=dark|light` 跟随 OpenCode 当前主题，`Theme.Changed` 时自动重新导航）；侧栏面板是 `transient` 入口，页签打开后自动收起，失败时面板内显示错误与重试/系统浏览器按钮。
 - 之前用 `ui.embed` 内嵌 webview，但 OpenCode Desktop 当前版本里嵌入页收不到鼠标点击（页面在普通浏览器页签里点击正常），所以改为 Browser 页签；宿主地址变化或页签关闭后再次执行命令即可重新打开。
 - 失败时（RPC 不可用 / 浏览器页签不可用）用 Toast 提示；浏览器页签不可用时回退系统浏览器（`http://127.0.0.1:45731`）。
 
@@ -114,7 +114,7 @@ curl http://127.0.0.1:45731/remote/command/state
 ## 验证
 
 ```sh
-node --test "opencode/test/*.test.mjs"   # 33 个用例：宿主/复用/保活/工具/服务端/GUI 桩（含主题）/清单
+node --test "opencode/test/*.test.mjs"   # 35 个用例：宿主/复用/保活/工具/服务端/GUI 桩（含主题/面板入口）/清单
 node --check lib/local-host.js && node --check standalone/server.js
 node --test "test/*.test.js"             # 原有 85 个用例不回归
 ```

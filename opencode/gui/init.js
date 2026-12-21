@@ -5,12 +5,16 @@
 //   - 用 OpenCode 的 Browser 服务（会话侧栏浏览器页签）打开面板页面
 //     （不再用 ui.embed：OpenCode Desktop 的内嵌 webview 在当前版本收不到鼠标点击，
 //       Browser 页签走同引擎但输入转发正常，投屏/下拉/点击注入均可交互）
-//   - 命令 /rokid-remote 打开；主题跟随 OpenCode 当前明暗主题（?theme=dark|light）
+//   - 保留侧栏「Rokid Remote」面板入口（transient）：选中后自动打开 Browser 页签并收起自身；
+//     打开失败时在面板内显示错误与重试/系统浏览器按钮
+//   - 命令 /rokid-remote 直接打开；主题跟随 OpenCode 当前明暗主题（?theme=dark|light）
 
 'use strict'
 
 const plugin = require('@opencode/plugin')
+const ui = require('@opencode/ui')
 
+const PANEL_ID = 'main'
 const RPC_ID = 'rokid-remote'
 const FALLBACK_URL = 'http://127.0.0.1:45731'
 
@@ -27,12 +31,15 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  const Layout = service('Layout')
   const Server = service('Server')
   const Browser = service('Browser')
   const System = service('System')
   const Toast = service('Toast')
   const Theme = service('Theme')
 
+  const changed = ctx.CreateSignal()
+  const panelState = { phase: 'idle', error: '', url: '' }
   let lastTab = null
   let baseUrl = ''
 
@@ -103,25 +110,55 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  async function openRemote() {
+  function closeLauncherPanel() {
+    try {
+      if (Layout && typeof Layout.ClosePanel === 'function') Layout.ClosePanel(PANEL_ID)
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  async function openRemote(fromPanel = false) {
+    if (fromPanel) {
+      panelState.phase = 'opening'
+      panelState.error = ''
+      changed.Fire()
+    }
     try {
       const url = await fetchBaseUrl()
       baseUrl = url
+      panelState.url = url
       const target = themedUrl(url)
       if (Browser && typeof Browser.OpenAsync === 'function') {
         const tab = await Browser.OpenAsync({ url: target })
         if (tab) {
           lastTab = tab
-          return
+          if (fromPanel) {
+            panelState.phase = 'opened'
+            closeLauncherPanel()
+          }
+          return tab
         }
       }
       if (System && typeof System.OpenExternal === 'function') {
         System.OpenExternal(target)
-        return
+        if (fromPanel) {
+          panelState.phase = 'opened'
+          closeLauncherPanel()
+        }
+        return null
       }
       throw new Error('当前 OpenCode 版本不支持浏览器页签，且无法调用系统浏览器。')
     } catch (error) {
-      notifyError(errorText(error))
+      const message = errorText(error)
+      if (fromPanel) {
+        panelState.phase = 'error'
+        panelState.error = message
+        changed.Fire()
+      } else {
+        notifyError(message)
+      }
+      return null
     }
   }
 
@@ -143,7 +180,17 @@ module.exports = plugin.defineWindow((ctx) => {
         /* 回退重新打开 */
       }
     }
-    await openRemote()
+    await openRemote(false)
+  }
+
+  function openInSystemBrowser() {
+    try {
+      if (System && typeof System.OpenExternal === 'function') {
+        System.OpenExternal(themedUrl(panelState.url || FALLBACK_URL))
+      }
+    } catch {
+      /* 忽略 */
+    }
   }
 
   if (Theme && Theme.Changed && typeof Theme.Changed.Connect === 'function') {
@@ -166,7 +213,7 @@ module.exports = plugin.defineWindow((ctx) => {
     order: 70,
     slash: { name: 'rokid-remote' },
     requiresSession: true,
-    run: () => openRemote(),
+    run: () => openRemote(false),
   })
 
   ctx.AddCommand({
@@ -178,5 +225,49 @@ module.exports = plugin.defineWindow((ctx) => {
     order: 71,
     requiresSession: true,
     run: () => reloadRemote(),
+  })
+
+  ctx.AddPanel({
+    id: PANEL_ID,
+    title: 'Rokid Remote',
+    description: 'scrcpy/MRC 实时投屏 + UXR 测试桥与相机控制',
+    icon: 'rokid',
+    order: 70,
+    width: 420,
+    transient: true,
+    mobile: { title: 'Rokid', order: 70, kind: 'tab', icon: 'rokid' },
+    onFocus: () => {
+      if (panelState.phase === 'opening') return
+      runAsync(() => openRemote(true))
+    },
+    render: (view) => {
+      const version = [changed.Version(), panelState.phase, panelState.error, panelState.url].join('|')
+      return view.Memo('rokid-remote:launcher', version, () => {
+        if (panelState.phase === 'error') {
+          return ui.col({ w: 'full', h: 'full', grow: 1, center: true, gap: 10, px: 20, fill: 'bg-base' }, [
+            ui.icon('circle-exclamation', { size: 20, color: 'status-danger' }),
+            ui.text('Rokid Remote 面板打开失败', { size: 13, weight: 'semibold', color: 'text-strong' }),
+            ui.text(panelState.error, { size: 12, color: 'text-weak', wrap: true }),
+            ui.row({ gap: 8, align: 'center' }, [
+              ui.button({
+                text: '重试',
+                size: 'small',
+                onPress: view.Handler(() => runAsync(() => openRemote(true))),
+              }),
+              ui.button({
+                text: '在浏览器打开',
+                size: 'small',
+                onPress: view.Handler(() => openInSystemBrowser()),
+              }),
+            ]),
+            ui.text(panelState.url || FALLBACK_URL, { size: 11, color: 'text-weaker', mono: true, wrap: true }),
+          ])
+        }
+        return ui.col({ w: 'full', h: 'full', grow: 1, center: true, gap: 10, px: 20, fill: 'bg-base' }, [
+          ui.loader({}),
+          ui.text('正在打开 Rokid Remote 面板…', { size: 12, color: 'text-weak', wrap: true }),
+        ])
+      })
+    },
   })
 })

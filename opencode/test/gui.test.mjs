@@ -15,10 +15,24 @@ const fakePlugin = {
   },
 }
 
+function makeNode(tag, props, children) {
+  return { tag, props: props || {}, children: (children || []).flat(Infinity).filter((c) => c != null && c !== false) }
+}
+
+const fakeUi = {
+  col: (props, children) => makeNode('col', props, children),
+  row: (props, children) => makeNode('row', props, children),
+  text: (content, props) => makeNode('text', { ...(props || {}), content: String(content) }, []),
+  icon: (name, props) => makeNode('icon', { ...(props || {}), name }, []),
+  loader: (props) => makeNode('loader', props || {}, []),
+  button: (props) => makeNode('button', props || {}, []),
+}
+
 function loadGui() {
   const originalLoad = Module._load
   Module._load = function patchedLoad(request, parent, isMain) {
     if (request === '@opencode/plugin') return fakePlugin
+    if (request === '@opencode/ui') return fakeUi
     return originalLoad.call(this, request, parent, isMain)
   }
   try {
@@ -68,7 +82,7 @@ function makeTab() {
 
 function setupHost(options = {}) {
   const added = []
-  const calls = { rpc: [], open: [], external: [], toasts: [] }
+  const calls = { rpc: [], open: [], external: [], toasts: [], closedPanels: [] }
   let darkTheme = options.dark === true
   const themeChanged = createSignal()
   let tabs = []
@@ -109,17 +123,26 @@ function setupHost(options = {}) {
       IsDark: () => darkTheme,
       Changed: themeChanged,
     },
+    Layout: {
+      ClosePanel: (id) => calls.closedPanels.push(id),
+    },
   }
 
   const ctx = {
     GetService: (name) => services[name] || null,
-    AddCommand: (spec) => added.push(spec),
+    CreateSignal: createSignal,
+    AddCommand: (spec) => added.push({ kind: 'command', spec }),
+    AddPanel: (spec) => added.push({ kind: 'panel', spec }),
   }
   const definition = loadGui()
   definition.setup(ctx)
-  const commands = added
+  const commands = added.filter((item) => item.kind === 'command').map((item) => item.spec)
+  const panel = added.find((item) => item.kind === 'panel')?.spec
+  const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
   return {
     commands,
+    panel,
+    view,
     calls,
     tabs,
     tab: () => tabs[tabs.length - 1],
@@ -193,6 +216,41 @@ test('gui: Browser 不可用时回退系统浏览器', async () => {
 test('gui: Browser.OpenAsync 返回空时回退系统浏览器', async () => {
   const host = setupHost({ openReturnsNull: true })
   await host.commands[0].run()
+  assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
+})
+
+test('gui: 侧栏面板入口在选中时自动打开页签并收起自身', async () => {
+  const host = setupHost()
+  assert.ok(host.panel)
+  assert.equal(host.panel.transient, true)
+  const loading = host.panel.render(host.view, { width: 420, height: 600 })
+  assert.equal(loading.children[0].tag, 'loader')
+
+  host.panel.onFocus({})
+  await flush()
+  await flush()
+  assert.equal(host.calls.open.length, 1)
+  assert.equal(host.calls.open[0].url, 'http://127.0.0.1:45731/?theme=light')
+  assert.deepEqual(host.calls.closedPanels, ['main'])
+})
+
+test('gui: 侧栏面板打开失败时显示错误与重试按钮', async () => {
+  const host = setupHost({
+    rpc: async () => ({ ok: false, status: 404, error: 'rpc.unavailable', text: '' }),
+  })
+  host.panel.onFocus({})
+  await flush()
+  await flush()
+  const errorView = host.panel.render(host.view, { width: 420, height: 600 })
+  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
+  assert.ok(texts.some((line) => line.includes('打开失败')))
+  assert.ok(texts.some((line) => line.includes('rpc.unavailable')))
+  const row = errorView.children.find((child) => child.tag === 'row')
+  const buttons = row.children.filter((child) => child.tag === 'button')
+  assert.deepEqual(buttons.map((child) => child.props.text), ['重试', '在浏览器打开'])
+  assert.deepEqual(host.calls.closedPanels, [])
+
+  buttons[1].props.onPress()
   assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
 })
 

@@ -1,6 +1,6 @@
 id = "rokid-remote"
 name = "Rokid Remote"
-version = "0.1.0"
+version = "0.1.1"
 contract = "1.22"
 entry = "init.js"
 description = "Rokid Remote 面板：在会话侧栏浏览器页签打开 scrcpy/MRC 实时投屏 + UXR 测试桥与相机控制"
