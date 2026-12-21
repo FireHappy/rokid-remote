@@ -25,6 +25,7 @@
 7. **面板内嵌地址会变**：host 端口可能随进程变化；GUI RPC 返回的 json 可能带 `{output}` 包装；面板 `onFocus` 会重新询问 RPC 并在 URL 变化时重建 embed（旧面板也能自愈）。
 8. **cmd 运行状态枚举**：命令中心 `CommandCenter` 结束状态是 `done`（不是 `completed`）。
 9. **显示下拉**：「显示」文字标签也做成按钮可点（之前只有右侧胶囊按钮可点）；已在 Chromium 浏览器实测按钮→菜单→选项链路正常。
+10. **独立 Web 面板主题适配**：`standalone/app.css` 变量移到 `:root`，支持 `html[data-theme="dark"]`（OpenCode GUI 传 `?theme=dark|light`，`Theme.Changed` 自动重建 embed）与 `@media (prefers-color-scheme: dark)`（独立打开跟随系统）；深色 bg `#151515` / text `#ededed` 对齐 OpenCode 深色主题。已在 Dark 模式截图验证。
 
 ## 验证
 

@@ -81,6 +81,8 @@ function setupHost(options = {}) {
   }
   let nextEmbed = 1
   const embedStates = new Map()
+  let darkTheme = options.dark === true
+  const themeChanged = createSignal()
   let rpcImpl =
     options.rpc ||
     (async () => ({ ok: true, status: 200, json: { ok: true, url: 'http://127.0.0.1:45731', port: 45731, reused: false }, text: '' }))
@@ -115,6 +117,10 @@ function setupHost(options = {}) {
     System: {
       OpenExternal: (url) => calls.external.push(url),
     },
+    Theme: {
+      IsDark: () => darkTheme,
+      Changed: themeChanged,
+    },
   }
 
   const ctx = {
@@ -132,7 +138,19 @@ function setupHost(options = {}) {
     Memo: (_key, _version, build) => build(),
     Handler: (fn) => fn,
   }
-  return { added, panel, commands, calls, view, embedStates, setRpc: (fn) => (rpcImpl = fn) }
+  return {
+    added,
+    panel,
+    commands,
+    calls,
+    view,
+    embedStates,
+    setRpc: (fn) => (rpcImpl = fn),
+    setDark: (value) => {
+      darkTheme = value
+      themeChanged.Fire()
+    },
+  }
 }
 
 test('gui: 注册打开面板命令与面板', () => {
@@ -159,7 +177,7 @@ test('gui: 首次渲染加载 RPC 并创建内嵌 Web 面板', async () => {
   assert.equal(host.calls.rpc.length, 1)
   assert.deepEqual(host.calls.rpc[0], ['rokid-remote', 'status', {}])
   assert.equal(host.calls.create.length, 1)
-  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731')
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
   assert.equal(host.calls.create[0].width, 560)
   assert.equal(host.calls.create[0].height, 700)
 
@@ -203,7 +221,7 @@ test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功�
   await flush()
   const ready = host.panel.render(host.view, { width: 500, height: 500 })
   assert.equal(ready.children[0].tag, 'embed')
-  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45732')
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45732/?theme=light')
 })
 
 test('gui: 不支持内嵌时给出错误提示', async () => {
@@ -249,7 +267,7 @@ test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
   await flush()
   const ready = host.panel.render(host.view, { width: 500, height: 500 })
   assert.equal(ready.children[0].tag, 'embed')
-  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733')
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733/?theme=light')
 })
 
 test('gui: 聚焦时发现 RPC 宿主地址变化会自动重建内嵌页', async () => {
@@ -265,7 +283,7 @@ test('gui: 聚焦时发现 RPC 宿主地址变化会自动重建内嵌页', asyn
   host.panel.render(host.view, { width: 520, height: 600 })
   await flush()
   await flush()
-  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731')
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
 
   currentUrl = 'http://127.0.0.1:45733'
   host.panel.onFocus({})
@@ -275,7 +293,22 @@ test('gui: 聚焦时发现 RPC 宿主地址变化会自动重建内嵌页', asyn
   host.panel.render(host.view, { width: 520, height: 600 })
   await flush()
   await flush()
-  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45733')
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45733/?theme=light')
+})
+
+test('gui: 深色应用主题传给内嵌页，主题切换自动重建', async () => {
+  const host = setupHost({ dark: true })
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=dark')
+
+  host.setDark(false)
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light')
 })
 
 test('gui: embed 状态 error 时显示错误视图', async () => {

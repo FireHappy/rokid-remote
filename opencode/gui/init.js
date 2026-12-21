@@ -22,6 +22,12 @@ module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService('Server')
   const Embeds = ctx.GetService('Embeds')
   const System = ctx.GetService('System')
+  let Theme
+  try {
+    Theme = ctx.GetService('Theme')
+  } catch {
+    Theme = null
+  }
   const changed = ctx.CreateSignal()
 
   let phase = 'idle' // idle | loading | ready | error
@@ -96,8 +102,9 @@ module.exports = plugin.defineWindow((ctx) => {
           )
         }
         url = payload.url
+        const embedUrl = themedUrl(url)
         const id = await Embeds.CreateAsync({
-          url,
+          url: embedUrl,
           title: 'Rokid Remote',
           width: w,
           height: h,
@@ -158,6 +165,25 @@ module.exports = plugin.defineWindow((ctx) => {
     return res && res.json
   }
 
+  function themeName() {
+    try {
+      return Theme && typeof Theme.IsDark === 'function' && Theme.IsDark() ? 'dark' : 'light'
+    } catch {
+      return 'light'
+    }
+  }
+
+  // 把 OpenCode 当前明暗主题带给内嵌 Web 面板（独立打开则跟随系统）
+  function themedUrl(base) {
+    try {
+      const target = new URL(base)
+      target.searchParams.set('theme', themeName())
+      return target.toString()
+    } catch {
+      return base
+    }
+  }
+
   // 面板重新获得焦点时与服务端核对宿主地址：服务端插件重载/换端口后自动重建内嵌页
   function syncUrl() {
     if (!url || phase === 'loading') return
@@ -178,6 +204,11 @@ module.exports = plugin.defineWindow((ctx) => {
   if (Embeds && Embeds.Changed && typeof Embeds.Changed.Connect === 'function') {
     Embeds.Changed.Connect((id) => {
       if (id === embedId) changed.Fire()
+    })
+  }
+  if (Theme && Theme.Changed && typeof Theme.Changed.Connect === 'function') {
+    Theme.Changed.Connect(() => {
+      if (embedId && phase === 'ready') retry()
     })
   }
   if (ctx.Disposing && typeof ctx.Disposing.Connect === 'function') {

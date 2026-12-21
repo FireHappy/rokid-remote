@@ -55,7 +55,7 @@ OpenCode 会自动发现 `~/.config/opencode/plugins/` 下的插件目录（服�
 ### 桌面 GUI 面板
 
 - 命令面板 / 斜杠命令 `/rokid-remote`，或在会话右侧「+」里选 **Rokid Remote**。
-- 面板首次渲染调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Embeds.CreateAsync` 内嵌该页面。
+- 面板首次渲染调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Embeds.CreateAsync` 内嵌该页面；URL 会带 `?theme=dark|light` 跟随 OpenCode 当前主题（`Theme.IsDark()` / `Theme.Changed`，主题切换自动重建），独立打开无参数时跟随系统 `prefers-color-scheme`。
 - 失败时显示原因、**重试** 与 **在浏览器打开**（回退到 `http://127.0.0.1:45731`）。
 
 ### Agent 工具
@@ -113,7 +113,7 @@ curl http://127.0.0.1:45731/remote/command/state
 ## 验证
 
 ```sh
-node --test "opencode/test/*.test.mjs"   # 33 个用例：宿主/复用/保活/工具/服务端/GUI 桩/清单
+node --test "opencode/test/*.test.mjs"   # 34 个用例：宿主/复用/保活/工具/服务端/GUI 桩（含主题）/清单
 node --check lib/local-host.js && node --check standalone/server.js
 node --test "test/*.test.js"             # 原有 85 个用例不回归
 ```

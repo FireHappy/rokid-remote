@@ -3,7 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Rokid Remote · Web</title>
+    <script>
+      // 嵌入 OpenCode 面板时由宿主传入 ?theme=dark|light 对齐应用主题；
+      // 独立打开时未传参数则跟随系统 prefers-color-scheme。
+      try {
+        var rrTheme = new URLSearchParams(location.search).get('theme')
+        if (rrTheme === 'dark' || rrTheme === 'light') document.documentElement.dataset.theme = rrTheme
+      } catch (e) {}
+    </script>
     <link rel="stylesheet" href="/standalone/app.css" />
   </head>
   <body>
