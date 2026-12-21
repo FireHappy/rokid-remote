@@ -33,7 +33,8 @@
         1) `ui.embed` 在 plugin 的 AddPanel（会话侧栏页签）里输入不工作；hermes-panel 是把 `ui.embed` 放进 **`window.right` 槽位的自定义右侧 dock**（外加 `window.overlay` 竖排标签），工作正常。
         2) embed 节点要有稳定 `key`（如 `"rokid-embed"`），渲染树**不要**包 `view.Memo`；`Embeds.CreateAsync` **不传 width/height**（源码默认 640×420 后由 viewport 同步按实际布局自动 resize，传错反而导致坐标/布局不一致）。
         3) 打开面板和窗口重新可见后要调用 `Layout.Focus("rokid-embed")`（focused_embed_tab 焦点集成）。
-       → 重写 gui/view.js + gui/init.js 为 hermes-panel 同款 dock 结构；保留「+」菜单 transient 入口（onFocus → openDock + ClosePanel）。新增 gui/view.js。待用户 Reload GUI 插件验证。
+       → 0.1.3 曾重写为 hermes-panel 同款 window.right 自定义 dock + overlay 标签，但用户希望回到原来的会话侧栏面板（AddPanel）。
+       → 0.1.4：回到 AddPanel 会话侧栏页签，但保留 hermes-panel 的可交互写法（embed 带 key "rokid-embed"、不包 view.Memo、CreateAsync 不传固定宽高、面板激活/打开/Layout.Focus）；移除 window.right/window.overlay 槽位。待用户 Reload GUI 插件验证 AddPanel 内点击是否恢复。若仍不行，说明 AddPanel 容器本身屏蔽 ui.embed 输入，下一步考虑原生控件/其他方案。
 
 ## 验证
 

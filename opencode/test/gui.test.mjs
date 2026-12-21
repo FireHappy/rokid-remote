@@ -69,19 +69,6 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function findTag(node, tag) {
-  if (!node) return null
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      const found = findTag(item, tag)
-      if (found) return found
-    }
-    return null
-  }
-  if (node.tag === tag) return node
-  return findTag(node.children, tag)
-}
-
 function findAll(node, tag, out = []) {
   if (!node) return out
   if (Array.isArray(node)) {
@@ -95,14 +82,12 @@ function findAll(node, tag, out = []) {
 
 function setupHost(options = {}) {
   const callbacks = []
-  const slots = new Map()
   const calls = {
     rpc: [],
     create: [],
     close: [],
     external: [],
     openPanel: [],
-    closePanel: [],
     focus: [],
   }
   let nextEmbed = 1
@@ -123,7 +108,6 @@ function setupHost(options = {}) {
   const services = {
     Layout: {
       OpenPanel: (id) => calls.openPanel.push(id),
-      ClosePanel: (id) => calls.closePanel.push(id),
       Focus: (key) => calls.focus.push(key),
     },
     Server: {
@@ -166,22 +150,15 @@ function setupHost(options = {}) {
     Disposing: disposing,
     AddCommand: (spec) => callbacks.push({ kind: 'command', spec }),
     AddPanel: (spec) => callbacks.push({ kind: 'panel', spec }),
-    AddSlot: (spec) => {
-      slots.set(spec.id, spec)
-      callbacks.push({ kind: 'slot', spec })
-    },
   }
   const definition = loadGui()
   definition.setup(ctx)
   const commands = callbacks.filter((item) => item.kind === 'command').map((item) => item.spec)
   const panel = callbacks.find((item) => item.kind === 'panel')?.spec
   const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
-  const renderSlot = (id, props = {}) => slots.get(id).render(view, { width: 1200, height: 800, ...props })
   return {
     commands,
     panel,
-    slots,
-    renderSlot,
     view,
     calls,
     embedStates,
@@ -196,25 +173,23 @@ function setupHost(options = {}) {
   }
 }
 
-test('gui: 注册命令、启动入口面板与窗口槽位（右侧 dock / 竖排标签 / 宽度测量）', () => {
+test('gui: 注册会话侧栏面板与打开/重新加载命令', () => {
   const host = setupHost()
-  assert.deepEqual(host.commands.map((item) => item.id), ['open', 'reload'])
-  assert.equal(host.commands.find((item) => item.id === 'open').slash.name, 'rokid-remote')
   assert.ok(host.panel)
-  assert.equal(host.panel.transient, true)
-  assert.ok(host.slots.has('measure'))
-  assert.equal(host.slots.get('measure').at, 'window.bottom')
-  assert.ok(host.slots.has('dock'))
-  assert.equal(host.slots.get('dock').at, 'window.right')
-  assert.ok(host.slots.has('rail'))
-  assert.equal(host.slots.get('rail').at, 'window.overlay')
+  assert.equal(host.panel.id, 'main')
+  assert.equal(host.panel.icon, 'rokid')
+  assert.notEqual(host.panel.transient, true)
+  assert.equal(host.panel.width, 560)
+  const open = host.commands.find((item) => item.id === 'open')
+  assert.equal(open.slash.name, 'rokid-remote')
+  open.run()
+  assert.deepEqual(host.calls.openPanel, ['main'])
 })
 
-test('gui: 打开命令后创建内嵌页（不传宽高）并渲染到右侧 dock，且聚焦 embed', async () => {
+test('gui: 面板渲染创建内嵌页（不传宽高、带 key、无 Memo 包装）并聚焦 embed', async () => {
   const host = setupHost()
-  assert.equal(host.renderSlot('dock'), null)
-
-  host.commands.find((item) => item.id === 'open').run()
+  const first = host.panel.render(host.view, { active: true, width: 560, height: 700 })
+  assert.equal(first.tag, 'col')
   await flush()
   await flush()
   assert.equal(host.calls.rpc.length, 1)
@@ -224,50 +199,19 @@ test('gui: 打开命令后创建内嵌页（不传宽高）并渲染到右侧 do
   assert.equal(host.calls.create[0].width, undefined)
   assert.equal(host.calls.create[0].height, undefined)
 
-  const tree = host.renderSlot('dock')
-  assert.ok(tree)
-  const embed = findTag(tree, 'embed')
-  assert.ok(embed)
-  assert.equal(embed.props.embed, 'embed-1')
-  assert.equal(embed.props.key, 'rokid-embed')
-  assert.equal(embed.props.grow, 1)
+  const ready = host.panel.render(host.view, { active: true, width: 560, height: 700 })
+  assert.equal(ready.tag, 'embed')
+  assert.equal(ready.props.key, 'rokid-embed')
+  assert.equal(ready.props.embed, 'embed-1')
+  assert.equal(ready.props.grow, 1)
+  assert.equal(ready.props.minW, 0)
+  assert.equal(ready.props.minH, 0)
 
-  await delay(220)
+  await delay(250)
   assert.ok(host.calls.focus.includes('rokid-embed'))
-
-  const railTree = host.renderSlot('rail')
-  const tab = findTag(railTree, 'box')
-  assert.ok(tab)
-  assert.equal(tab.props.key, 'rokid-rail-tab')
-  assert.ok(tab.props.pin === undefined)
 })
 
-test('gui: 竖排标签点击可收起 dock，再点重新打开', async () => {
-  const host = setupHost()
-  host.commands.find((item) => item.id === 'open').run()
-  await flush()
-  await flush()
-  let tab = findTag(host.renderSlot('rail'), 'box')
-  tab.props.onPress()
-  assert.equal(host.renderSlot('dock'), null)
-  tab = findTag(host.renderSlot('rail'), 'box')
-  tab.props.onPress()
-  await flush()
-  await flush()
-  assert.ok(host.renderSlot('dock'))
-  assert.equal(host.calls.create.length, 1)
-})
-
-test('gui: 侧栏启动入口选中时打开 dock 并收起自身', async () => {
-  const host = setupHost()
-  host.panel.onFocus({})
-  await flush()
-  await flush()
-  assert.ok(host.renderSlot('dock'))
-  assert.deepEqual(host.calls.closePanel, ['main'])
-})
-
-test('gui: RPC 失败时 dock 内显示错误与重试/浏览器打开按钮', async () => {
+test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功后可内嵌', async () => {
   let fail = true
   const host = setupHost({
     rpc: async () => {
@@ -280,15 +224,15 @@ test('gui: RPC 失败时 dock 内显示错误与重试/浏览器打开按钮', a
       }
     },
   })
-  host.commands.find((item) => item.id === 'open').run()
+  host.panel.render(host.view, { active: true, width: 500, height: 500 })
   await flush()
   await flush()
 
-  let tree = host.renderSlot('dock')
-  const texts = findAll(tree, 'text').map((node) => node.props.content)
+  let view = host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  const texts = findAll(view, 'text').map((node) => node.props.content)
   assert.ok(texts.some((line) => line.includes('Rokid Remote 面板不可用')))
   assert.ok(texts.some((line) => line.includes('rpc.unavailable')))
-  const buttons = findAll(tree, 'button')
+  const buttons = findAll(view, 'button')
   assert.deepEqual(buttons.map((node) => node.props.text), ['重试', '在浏览器打开'])
 
   buttons[1].props.onPress()
@@ -298,15 +242,25 @@ test('gui: RPC 失败时 dock 内显示错误与重试/浏览器打开按钮', a
   buttons[0].props.onPress()
   await flush()
   await flush()
-  tree = host.renderSlot('dock')
-  const embed = findTag(tree, 'embed')
-  assert.ok(embed)
+  view = host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  assert.equal(view.tag, 'embed')
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45732/?theme=light')
 })
 
-test('gui: 主题切换会用新主题重建内嵌页', async () => {
+test('gui: 不支持内嵌时给出错误提示', async () => {
+  const host = setupHost({ available: false })
+  host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  await flush()
+  await flush()
+  const view = host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  const texts = findAll(view, 'text').map((node) => node.props.content)
+  assert.ok(texts.some((line) => line.includes('不支持内嵌网页')))
+  assert.equal(host.calls.rpc.length, 0)
+})
+
+test('gui: 深色主题传给内嵌页，主题切换自动重建', async () => {
   const host = setupHost({ dark: true })
-  host.commands.find((item) => item.id === 'open').run()
+  host.panel.render(host.view, { active: true, width: 520, height: 600 })
   await flush()
   await flush()
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=dark')
@@ -316,13 +270,14 @@ test('gui: 主题切换会用新主题重建内嵌页', async () => {
   await flush()
   assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light')
   assert.deepEqual(host.calls.close, ['embed-1'])
-  const embed = findTag(host.renderSlot('dock'), 'embed')
-  assert.equal(embed.props.embed, 'embed-2')
+  const view = host.panel.render(host.view, { active: true, width: 520, height: 600 })
+  assert.equal(view.tag, 'embed')
+  assert.equal(view.props.embed, 'embed-2')
 })
 
-test('gui: 重新加载命令重建内嵌页；插件卸载释放 embed', async () => {
+test('gui: 重新加载命令重建内嵌页，关闭面板释放 embed', async () => {
   const host = setupHost()
-  host.commands.find((item) => item.id === 'open').run()
+  host.panel.render(host.view, { active: true, width: 520, height: 600 })
   await flush()
   await flush()
   assert.equal(host.calls.create.length, 1)
@@ -333,7 +288,7 @@ test('gui: 重新加载命令重建内嵌页；插件卸载释放 embed', async 
   assert.equal(host.calls.create.length, 2)
   assert.deepEqual(host.calls.close, ['embed-1'])
 
-  host.disposing.Fire()
+  host.panel.onClose({})
   assert.deepEqual(host.calls.close, ['embed-1', 'embed-2'])
 })
 
@@ -346,8 +301,17 @@ test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
       text: '',
     }),
   })
-  host.commands.find((item) => item.id === 'open').run()
+  host.panel.render(host.view, { active: true, width: 500, height: 500 })
   await flush()
   await flush()
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733/?theme=light')
+})
+
+test('gui: 插件卸载释放 embed', async () => {
+  const host = setupHost()
+  host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  await flush()
+  await flush()
+  host.disposing.Fire()
+  assert.deepEqual(host.calls.close, ['embed-1'])
 })

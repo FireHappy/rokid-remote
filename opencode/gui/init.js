@@ -1,26 +1,19 @@
 // opencode-rokid-remote — OpenCode Desktop GUI 插件（window half）
 //
-// 会话右侧侧栏 dock（不打开浏览器页签）：
-//   - window.right 槽位渲染带边框的右侧 dock，内容为 ui.embed 内嵌本机 Web 面板
-//   - window.overlay 槽位渲染右侧竖排 Rokid 标签，点击开/关 dock
-//   - 命令 /rokid-remote 打开；「重新加载 Rokid Remote 面板」重建内嵌页
-//   - 侧栏「+」菜单保留 transient 的 Rokid Remote 启动入口（选中后打开 dock 并收起自身）
-//
-// 内嵌交互要点（对齐 OpenCode Desktop 上已验证的 ui.embed 插件做法）：
-//   - ui.embed 必须带稳定的 key（"rokid-embed"）；渲染树不使用 view.Memo 包裹
-//   - CreateAsync 不传 width/height，viewport 由宿主按实际布局自动同步
-//   - 打开 dock / 窗口重新可见后调用 Layout.Focus("rokid-embed")，确保内嵌页拿到输入焦点
+// 会话右侧「Rokid Remote」侧栏面板（AddPanel）：
+//   - RPC rokid-remote.status 取本机 Web 宿主地址（服务端插件启动的 /remote/* 服务）
+//   - Embeds.CreateAsync 创建内嵌 web surface，面板内渲染 ui.embed（不另开浏览器页签）
+//   - 交互要点对齐已验证可用的 ui.embed 写法：embed 带稳定 key、不包 view.Memo、
+//     CreateAsync 不传固定宽高（viewport 由宿主按布局同步）、面板激活/打开后 Layout.Focus
+//   - 命令 /rokid-remote 打开侧栏面板；「重新加载 Rokid Remote 面板」重建内嵌页
 
 'use strict'
 
 const plugin = require('@opencode/plugin')
-const { panelContent, rail, dock, INSET } = require('./view.js')
+const { panelContent, EMBED_KEY, FALLBACK_URL } = require('./view.js')
 
 const PANEL_ID = 'main'
-const EMBED_KEY = 'rokid-embed'
 const RPC_ID = 'rokid-remote'
-const FALLBACK_URL = 'http://127.0.0.1:45731'
-const NARROW_WIDTH = 560
 
 function errorText(error) {
   return String((error && error.message) || error || '未知错误')
@@ -41,20 +34,18 @@ module.exports = plugin.defineWindow((ctx) => {
   const Server = service('Server')
   const System = service('System')
   const Theme = service('Theme')
-  const Console = service('Console')
   const changed = ctx.CreateSignal()
 
   let disposed = false
-  let open = false
   let embedId = ''
   let url = ''
   let phase = 'idle' // idle | connecting | ready | error
   let error = ''
   let busy = false
   let queued = ''
-  let windowWidth = 1200
-  let widthToken = 0
   let attemptSeq = 0
+  let panelActive = false
+  let wasActive = false
 
   function fire() {
     if (!disposed) changed.Fire()
@@ -193,7 +184,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } finally {
       busy = false
       fire()
-      if (!disposed && phase === 'ready') delay(0.35, fire)
+      if (!disposed && phase === 'ready' && panelActive) delay(0.2, focusEmbed)
       if (queued && !disposed) {
         const next = queued
         queued = ''
@@ -210,11 +201,13 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (phase === 'ready' && embedId && !aliveStatus(embedStatus())) {
       runAsync(() => connect())
+      return
     }
+    if (phase === 'ready' && panelActive) delay(0.12, focusEmbed)
   }
 
   function focusEmbed() {
-    if (disposed || !open || phase !== 'ready' || !embedId) return
+    if (disposed || !panelActive || phase !== 'ready' || !embedId) return
     try {
       if (Layout && typeof Layout.Focus === 'function') Layout.Focus(EMBED_KEY)
     } catch {
@@ -222,39 +215,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function openDock() {
+  function reloadPanel() {
     if (disposed) return
-    if (!open) {
-      open = true
-      fire()
-    }
-    ensure()
-    delay(0.18, focusEmbed)
-  }
-
-  function closeDock() {
-    if (!open) return
-    open = false
-    fire()
-  }
-
-  function toggleDock() {
-    if (open) closeDock()
-    else openDock()
-  }
-
-  function reloadDock() {
-    if (disposed) return
-    if (!open) {
-      open = true
-      fire()
-    }
+    if (Layout && typeof Layout.OpenPanel === 'function') Layout.OpenPanel(PANEL_ID)
     runAsync(() => connect())
   }
 
-  function panelWidthNow() {
-    const maxW = Math.max(320, windowWidth - 360 - INSET)
-    return Math.min(NARROW_WIDTH, maxW)
+  function openPanel() {
+    if (Layout && typeof Layout.OpenPanel === 'function') Layout.OpenPanel(PANEL_ID)
+    ensure()
+    delay(0.18, focusEmbed)
   }
 
   function openInBrowser() {
@@ -262,14 +232,6 @@ module.exports = plugin.defineWindow((ctx) => {
       if (System && typeof System.OpenExternal === 'function') {
         System.OpenExternal(themedUrl(url || FALLBACK_URL))
       }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function closeLauncherPanel() {
-    try {
-      if (Layout && typeof Layout.ClosePanel === 'function') Layout.ClosePanel(PANEL_ID)
     } catch {
       /* ignore */
     }
@@ -288,7 +250,7 @@ module.exports = plugin.defineWindow((ctx) => {
   try {
     if (App && App.VisibilityChanged && typeof App.VisibilityChanged.Connect === 'function') {
       App.VisibilityChanged.Connect((visible) => {
-        if (!disposed && visible && open) delay(0.12, focusEmbed)
+        if (!disposed && visible && panelActive) delay(0.12, focusEmbed)
       })
     }
   } catch {
@@ -303,86 +265,60 @@ module.exports = plugin.defineWindow((ctx) => {
     group: 'Rokid Remote',
     order: 70,
     slash: { name: 'rokid-remote' },
-    run: () => openDock(),
+    requiresSession: true,
+    run: () => openPanel(),
   })
 
   ctx.AddCommand({
     id: 'reload',
     title: '重新加载 Rokid Remote 面板',
-    description: '重建 Rokid Remote 侧栏内嵌页',
+    description: '重建会话侧栏里的 Rokid Remote 内嵌页',
     keywords: 'rokid remote reload 刷新 重载',
     group: 'Rokid Remote',
     order: 71,
-    run: () => reloadDock(),
+    requiresSession: true,
+    run: () => reloadPanel(),
   })
 
-  // 侧栏「+」菜单入口：选中后直接打开右侧 dock 并收起这个临时页签
   ctx.AddPanel({
     id: PANEL_ID,
     title: 'Rokid Remote',
     description: 'scrcpy/MRC 实时投屏 + UXR 测试桥与相机控制',
     icon: 'rokid',
     order: 70,
-    width: 420,
-    transient: true,
+    width: 560,
     mobile: { title: 'Rokid', order: 70, kind: 'tab', icon: 'rokid' },
     onFocus: () => {
-      openDock()
-      closeLauncherPanel()
+      panelActive = true
+      if (phase === 'idle' || phase === 'error') ensure()
+      else if (phase === 'ready') delay(0.18, focusEmbed)
+      changed.Fire()
     },
-    render: () => null,
-  })
-
-  // 量窗口宽度，算 dock 宽度
-  ctx.AddSlot({
-    id: 'measure',
-    at: 'window.bottom',
-    render: (_view, props) => {
-      if (props && typeof props.width === 'number' && props.width > 0) {
-        const w = props.width
-        if (Math.abs(w - windowWidth) >= 0.5) {
-          windowWidth = w
-          const token = ++widthToken
-          delay(0.1, () => {
-            if (token === widthToken) fire()
-          })
-        }
+    onClose: () => {
+      panelActive = false
+      wasActive = false
+      attemptSeq += 1
+      dropEmbed()
+      phase = 'idle'
+      error = ''
+    },
+    render: (view, props) => {
+      const active = !props || props.active !== false
+      panelActive = active
+      if (active && !wasActive) {
+        wasActive = true
+        delay(0.18, focusEmbed)
+      } else if (!active) {
+        wasActive = false
       }
-      return null
-    },
-  })
-
-  // 右侧 dock 面板
-  ctx.AddSlot({
-    id: 'dock',
-    at: 'window.right',
-    order: 100,
-    render: (view) => {
-      if (!open) return null
-      const width = panelWidthNow()
-      const content = panelContent({
+      if (phase === 'idle' || (phase === 'ready' && embedId && !aliveStatus(embedStatus()))) ensure()
+      return panelContent({
         phase,
         error,
         url,
         embedId,
-        onRetry: view.Handler(() => reloadDock()),
+        onRetry: view.Handler(() => reloadPanel()),
         onBrowser: view.Handler(() => openInBrowser()),
-      })
-      return dock({ width, content })
-    },
-  })
-
-  // 右侧竖排标签（开/关 dock）
-  ctx.AddSlot({
-    id: 'rail',
-    at: 'window.overlay',
-    order: 100,
-    render: (view) => {
-      const width = panelWidthNow()
-      return rail({
-        open,
-        pinRight: open ? width + INSET : INSET,
-        onToggle: view.Handler(() => toggleDock()),
       })
     },
   })

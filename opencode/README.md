@@ -15,7 +15,7 @@ Rokid Remote 的 **OpenCode 插件**（服务端 + 桌面 GUI 面板），复用
 | 本机宿主 | `host.mjs` | 进程内单例 + 引用计数 + 保活（默认保活，插件热重载不重置投屏会话）；只在同进程复用宿主（`/__rokid-host` 校验 pid），其它进程占用端口时顺延 |
 | Agent 工具 | `tools.mjs` | `rokid_remote`（设备/投屏/桥）与 `rokid_remote_command`（命令中心），代理到本机 `/remote/*` |
 | RPC | `rpc.mjs` | `rokid-remote.status` → `{ ok, url, port, reused }`，供 GUI 面板获取内嵌地址 |
-| Desktop GUI | `gui/plugin.toml`、`gui/init.js`、`gui/view.js` | 右侧侧栏 dock（`window.right` 槽位 + `ui.embed`，按 hermes-panel 同款可交互做法：embed 带 key、不传固定宽高、打开后 `Layout.Focus`）；`window.overlay` 竖排 Rokid 标签开/关；命令 `/rokid-remote` /「重新加载 Rokid Remote 面板」；「+」菜单保留 transient 启动入口 |
+| Desktop GUI | `gui/plugin.toml`、`gui/init.js`、`gui/view.js` | 会话侧栏「Rokid Remote」面板（`AddPanel` + `ui.embed`，用已可交互写法：embed 带 key、不包 Memo、不传固定宽高、激活/打开后 `Layout.Focus`）；命令 `/rokid-remote` /「重新加载 Rokid Remote 面板」 |
 
 本机 Web 宿主由 `lib/local-host.js` 实现，独立 Web 版（`standalone/server.js`）与 OpenCode 插件共用同一份代码；`lib/local-host.js` 同时挂载主插件路由与命令中心路由。
 
@@ -54,10 +54,10 @@ OpenCode 会自动发现 `~/.config/opencode/plugins/` 下的插件目录（服�
 
 ### 桌面 GUI 面板
 
-- 命令面板 / 斜杠命令 `/rokid-remote`，点击窗口右侧竖排 **Rokid** 标签，或会话右侧「+」菜单选 **Rokid Remote**。
-- 面板实现为 `window.right` 槽位的自定义右侧 dock（不打开浏览器页签）：调用 RPC `rokid-remote.status` 取本机 Web 宿主地址，用 `Embeds.CreateAsync({ url: themedUrl })` 创建内嵌 web surface，并渲染 `ui.embed({ key: "rokid-embed", embed })`（URL 带 `?theme=dark|light` 跟随 OpenCode 当前主题）。
-- 交互关键点（对齐 OpenCode Desktop 上已验证可交互的 `hermes-panel`）：`ui.embed` 带稳定 `key`；渲染树不包 `view.Memo`；`CreateAsync` 不传固定 `width/height`，viewport 由宿主按实际布局自动同步；打开 dock / 窗口重新可见后调用 `Layout.Focus("rokid-embed")`。
-- 主题切换、重新加载命令会重建内嵌页（先建新页再关旧页）；失败时 dock 内显示原因、**重试** 与 **在浏览器打开**（回退到 `http://127.0.0.1:45731`）。
+- 命令面板 / 斜杠命令 `/rokid-remote`，或会话右侧「+」菜单选 **Rokid Remote**（会话侧栏页签，`width: 560`）。
+- 面板渲染 `ui.embed({ key: "rokid-embed", embed, w: "full", h: "full", grow: 1, minW: 0, minH: 0 })`：调用 RPC `rokid-remote.status` 取宿主地址，`Embeds.CreateAsync({ url: themedUrl })` 创建内嵌 web surface（URL 带 `?theme=dark|light` 跟随 OpenCode 当前主题）。
+- 交互关键点（对齐 OpenCode Desktop 上已验证可交互的 `hermes-panel`）：`ui.embed` 带稳定 `key`；渲染树不包 `view.Memo`；`CreateAsync` 不传固定 `width/height`，viewport 由宿主按实际布局自动同步；面板激活/打开 / 窗口重新可见后调用 `Layout.Focus("rokid-embed")`。
+- 主题切换、重新加载命令会重建内嵌页（先建新页再关旧页）；失败时面板内显示原因、**重试** 与 **在浏览器打开**（回退到 `http://127.0.0.1:45731`）。
 
 ### Agent 工具
 
