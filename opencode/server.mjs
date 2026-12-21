@@ -18,7 +18,10 @@ export const id = 'rokid-remote'
 export default {
   id,
   async setup(ctx) {
-    const host = await ensureHost()
+    // 宿主按 OpenCode server 进程保活：插件热重载 / location 卸载不关宿主，
+    // 避免投屏会话和面板后端随插件重载被重置；进程退出时自动回收。
+    const keepAlive = process.env.ROKID_REMOTE_OPENCODE_KEEPALIVE !== '0'
+    const host = await ensureHost({ keepAlive })
     let toolRegistration
     let rpcRegistration
 

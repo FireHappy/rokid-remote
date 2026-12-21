@@ -252,6 +252,32 @@ test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733')
 })
 
+test('gui: 聚焦时发现 RPC 宿主地址变化会自动重建内嵌页', async () => {
+  let currentUrl = 'http://127.0.0.1:45731'
+  const host = setupHost({
+    rpc: async () => ({
+      ok: true,
+      status: 200,
+      json: { ok: true, url: currentUrl, port: Number(currentUrl.split(':').pop()), reused: false },
+      text: '',
+    }),
+  })
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731')
+
+  currentUrl = 'http://127.0.0.1:45733'
+  host.panel.onFocus({})
+  await flush()
+  await flush()
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45733')
+})
+
 test('gui: embed 状态 error 时显示错误视图', async () => {
   const host = setupHost()
   host.panel.render(host.view, { width: 520, height: 600 })

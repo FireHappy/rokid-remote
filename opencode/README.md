@@ -12,7 +12,7 @@ Rokid Remote 的 **OpenCode 插件**（服务端 + 桌面 GUI 面板），复用
 | 部分 | 文件 | 职责 |
 |---|---|---|
 | 服务端入口 | `server.mjs` | OpenCode 插件 `{ id: "rokid-remote", setup(ctx) }`：启动本机 Web 宿主、注册工具与 RPC |
-| 本机宿主 | `host.mjs` | 进程内单例 + 引用计数；首选端口被占用时探测复用已有 Rokid Remote 宿主，否则顺延端口 |
+| 本机宿主 | `host.mjs` | 进程内单例 + 引用计数 + 保活（默认保活，插件热重载不重置投屏会话）；只在同进程复用宿主（`/__rokid-host` 校验 pid），其它进程占用端口时顺延 |
 | Agent 工具 | `tools.mjs` | `rokid_remote`（设备/投屏/桥）与 `rokid_remote_command`（命令中心），代理到本机 `/remote/*` |
 | RPC | `rpc.mjs` | `rokid-remote.status` → `{ ok, url, port, reused }`，供 GUI 面板获取内嵌地址 |
 | Desktop GUI | `gui/plugin.toml`、`gui/init.js` | 会话右侧「Rokid Remote」面板（`Embeds` 内嵌本机 Web 面板）；命令 `/rokid-remote` 打开、`重新加载 Rokid Remote 面板` 重载 |
@@ -99,11 +99,13 @@ curl http://127.0.0.1:45731/remote/command/state
 |---|---|---|
 | `ROKID_REMOTE_OPENCODE_PORT` | OpenCode 本机宿主首选端口（也兼容 `ROKID_REMOTE_WEB_PORT`） | `45731`（占用时顺延 10 个端口，再回退系统分配） |
 | `ROKID_REMOTE_OPENCODE_HOST` | OpenCode 本机宿主监听地址 | `127.0.0.1` |
+| `ROKID_REMOTE_OPENCODE_KEEPALIVE` | 插件卸载/热重载时是否保留宿主（`0` 关闭，测试用） | 开启 |
 | `ROKID_REMOTE_SCREENSHOT_DIR` | `rokid_remote` 截屏保存目录 | `<tmpdir>/rokid-remote` |
 
 ## 注意事项
 
-- 同一台机器上可能有多个 OpenCode server 进程（桌面端 / CLI / 独立 Web 版）。本机宿主首选 45731；被占用且探测到已有 Rokid Remote 宿主时复用，不重复启动第二套 adb watchdog / MRC hub。
+- 同一台机器上可能有多个 OpenCode server 进程（桌面端 / CLI / 独立 Web 版）。每个 OpenCode server 进程各自持有一份本机宿主：首选 45731，被占用时顺延端口，**不复用其它进程的宿主**（复用会让宿主随另一个进程退出而消失）；GUI 面板通过 RPC 取当前进程的实际地址，聚焦时发现地址变化会自动重建内嵌页。
+- 插件卸载/热重载默认保活宿主（`ROKID_REMOTE_OPENCODE_KEEPALIVE`），投屏会话与面板后端不会随插件重载断开；OpenCode server 进程退出时宿主一起回收。
 - MRC 设备端只允许一个 viewer：OpenCode 面板、DSH 面板、独立 Web 版不要同时拉同一台设备的 MRC。
 - 内嵌 Web 面板依赖浏览器引擎支持 WebSocket / WebCodecs（不支持时仍可在系统浏览器打开同一地址）。
 - 本子包为 `private` 本地插件，不发布 npm；不设置 `"type": "module"`，服务端入口用 `.mjs`，`gui/init.js` 保持 CommonJS（OpenCode Desktop GUI 插件约定）。
@@ -111,7 +113,7 @@ curl http://127.0.0.1:45731/remote/command/state
 ## 验证
 
 ```sh
-node --test "opencode/test/*.test.mjs"   # 29 个用例：宿主/复用/工具/服务端/GUI 桩/清单
+node --test "opencode/test/*.test.mjs"   # 33 个用例：宿主/复用/保活/工具/服务端/GUI 桩/清单
 node --check lib/local-host.js && node --check standalone/server.js
 node --test "test/*.test.js"             # 原有 85 个用例不回归
 ```

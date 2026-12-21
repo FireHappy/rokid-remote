@@ -87,8 +87,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const res = await Server.RpcAsync(RPC_ID, 'status', {})
         if (seq !== attemptSeq) return
         // Server.RpcAsync 的 json 可能是方法输出本身，也可能带 { output } 包装
-        const payload =
-          res && res.json && res.json.output && typeof res.json.output === 'object' ? res.json.output : res && res.json
+        const payload = rpcPayload(res)
         if (!res || !res.ok || !payload || typeof payload.url !== 'string' || !payload.url) {
           const reason = res && res.error ? res.error : `RPC 返回 ${res ? res.status : '空响应'}`
           return fail(
@@ -154,6 +153,28 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function rpcPayload(res) {
+    if (res && res.json && res.json.output && typeof res.json.output === 'object') return res.json.output
+    return res && res.json
+  }
+
+  // 面板重新获得焦点时与服务端核对宿主地址：服务端插件重载/换端口后自动重建内嵌页
+  function syncUrl() {
+    if (!url || phase === 'loading') return
+    runAsync(async () => {
+      try {
+        if (!Server || typeof Server.RpcAsync !== 'function') return
+        const res = await Server.RpcAsync(RPC_ID, 'status', {})
+        if (!res || !res.ok) return
+        const payload = rpcPayload(res)
+        if (!payload || typeof payload.url !== 'string' || !payload.url) return
+        if (payload.url !== url && phase === 'ready') retry()
+      } catch {
+        /* 保留当前面板，下一次聚焦再试 */
+      }
+    })
+  }
+
   if (Embeds && Embeds.Changed && typeof Embeds.Changed.Connect === 'function') {
     Embeds.Changed.Connect((id) => {
       if (id === embedId) changed.Fire()
@@ -202,6 +223,7 @@ module.exports = plugin.defineWindow((ctx) => {
     mobile: { title: 'Rokid', order: 70, kind: 'tab', icon: 'rokid' },
     onFocus: () => {
       if (phase === 'idle') changed.Fire()
+      else syncUrl()
     },
     onClose: () => {
       attemptSeq += 1

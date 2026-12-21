@@ -20,9 +20,11 @@
    GUI 侧 `Server.RpcAsync` 的 `res.json` 可能带 `{output}` 包装，解析时兼容两种形态。
 4. **工具返回 content**：服务端插件 `editor.add({ name, description, input, execute })`，`execute` 返回 `{ content: string }`；Code Mode 里 `await tools.xxx()` 直接得到该字符串。
    `input` 用普通 JSON Schema 对象即可；`execute` 抛 `Error` 作为工具错误。
-5. **多 OpenCode server 共存**：桌面端/CLI 等可能各有 server 进程，端口 45731 只能有一个宿主。`ensureHost` 先尝试监听，EADDRINUSE 时用 `GET /remote/state` 探测复用已有 Rokid Remote 宿主（`reused:true`，释放时不动外部宿主），否则顺延端口；否则会启动两套 adb watchdog/MRC hub 抢 MRC viewer。
+5. **多 OpenCode server 共存**：桌面端/CLI 等可能各有 server 进程。**不要跨进程复用宿主**（试点：曾经复用另一位 OpenCode 进程的 45731 宿主，对方退出后本进程宿主与工具全部 502/连接拒绝）。现在每个 server 进程自己持有宿主：首选 45731，占用时只复用「同 pid」宿主（`GET /__rokid-host` 返回 `{name, pid, port}`），否则顺延端口；`server.mjs` 默认 `keepAlive`，插件热重载/location 卸载不关闭宿主与投屏会话；`ensureHost` 单飞防并发 setup 起多个宿主；热重载时动态导入 `lib/local-host.js` 带 `?mtime=` 尝试绕过 Bun 模块缓存（注意：常驻进程内已缓存的旧模块可能仍需重启 OpenCode server 才完全刷新）。
 6. **OpenCode Desktop GUI 测试**：`gui/init.js` 保持 CommonJS（子包不要设 `"type":"module"`），服务端用 `.mjs`；单测用 `Module._load` 桩 `@opencode/plugin` / `@opencode/ui`。
-7. **cmd 运行状态枚举**：命令中心 `CommandCenter` 结束状态是 `done`（不是 `completed`）。
+7. **面板内嵌地址会变**：host 端口可能随进程变化；GUI RPC 返回的 json 可能带 `{output}` 包装；面板 `onFocus` 会重新询问 RPC 并在 URL 变化时重建 embed（旧面板也能自愈）。
+8. **cmd 运行状态枚举**：命令中心 `CommandCenter` 结束状态是 `done`（不是 `completed`）。
+9. **显示下拉**：「显示」文字标签也做成按钮可点（之前只有右侧胶囊按钮可点）；已在 Chromium 浏览器实测按钮→菜单→选项链路正常。
 
 ## 验证
 

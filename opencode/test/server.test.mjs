@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
 
 import plugin from '../server.mjs'
-import { hostRegistryState } from '../host.mjs'
+import { hostRegistryState, shutdownHost } from '../host.mjs'
 import { freePort, restoreEnv, setupOfflineEnv, snapshotEnv, writeTestCommands } from './helpers.mjs'
 
 let savedEnv
@@ -10,11 +10,13 @@ let env
 
 before(() => {
   savedEnv = snapshotEnv()
+  process.env.ROKID_REMOTE_OPENCODE_KEEPALIVE = '0'
   env = setupOfflineEnv()
   writeTestCommands(process.env.ROKID_REMOTE_COMMAND_FILE)
 })
 
-after(() => {
+after(async () => {
+  await shutdownHost()
   env?.cleanup()
   restoreEnv(savedEnv)
 })

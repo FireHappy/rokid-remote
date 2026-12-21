@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
 
 import { startLocalHost } from '../../lib/local-host.js'
-import { ensureHost, hostRegistryState } from '../host.mjs'
+import { ensureHost, hostRegistryState, shutdownHost } from '../host.mjs'
 import { freePort, restoreEnv, setupOfflineEnv, snapshotEnv, writeTestCommands } from './helpers.mjs'
 
 let savedEnv
@@ -17,9 +17,18 @@ before(async () => {
 })
 
 after(async () => {
+  await shutdownHost()
   if (host) await host.close()
   env?.cleanup()
   restoreEnv(savedEnv)
+})
+
+test('local-host: /__rokid-host 暴露进程身份（pid/name/port）', async () => {
+  const info = await (await fetch(host.url + '/__rokid-host')).json()
+  assert.equal(info.ok, true)
+  assert.equal(info.name, 'rokid-remote-local-host')
+  assert.equal(info.pid, process.pid)
+  assert.equal(info.port, host.port)
 })
 
 test('local-host: 静态面板与 /remote/* 路由可用', async () => {
@@ -100,6 +109,35 @@ test('ensureHost: 首选端口已有 Rokid Remote 宿主时复用，不重复启
   } finally {
     await external.close()
   }
+})
+
+test('ensureHost: 并发调用只启动一个宿主', async () => {
+  const port = await freePort()
+  process.env.ROKID_REMOTE_OPENCODE_PORT = String(port)
+  const handles = await Promise.all([ensureHost(), ensureHost(), ensureHost(), ensureHost()])
+  for (const handle of handles) {
+    assert.equal(handle.url, handles[0].url)
+    assert.equal(handle.port, port)
+  }
+  assert.equal(hostRegistryState().refs, 4)
+  await Promise.all(handles.map((handle) => handle.release()))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(hostRegistryState().hasEntry, false)
+})
+
+test('ensureHost: keepAlive 释放引用后宿主继续存活，shutdownHost 才关闭', async () => {
+  const port = await freePort()
+  process.env.ROKID_REMOTE_OPENCODE_PORT = String(port)
+  const handle = await ensureHost({ keepAlive: true })
+  await handle.release()
+  assert.equal(hostRegistryState().hasEntry, true)
+  assert.equal(hostRegistryState().keepAlive, true)
+  const state = await (await fetch(handle.url + '/remote/state')).json()
+  assert.equal(state.ok, true)
+  await shutdownHost()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(hostRegistryState().hasEntry, false)
+  await assert.rejects(() => fetch(handle.url + '/remote/state'))
 })
 
 test('ensureHost: 首选端口被其它程序占用时顺延端口', async () => {
