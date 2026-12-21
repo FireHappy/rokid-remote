@@ -15,7 +15,7 @@ Rokid Remote 的 **OpenCode 插件**（服务端 + 桌面 GUI 面板），复用
 | 本机宿主 | `host.mjs` | 进程内单例 + 引用计数 + 保活（默认保活，插件热重载不重置投屏会话）；只在同进程复用宿主（`/__rokid-host` 校验 pid），其它进程占用端口时顺延 |
 | Agent 工具 | `tools.mjs` | `rokid_remote`（设备/投屏/桥）与 `rokid_remote_command`（命令中心），代理到本机 `/remote/*` |
 | RPC | `rpc.mjs` | `rokid-remote.status` → `{ ok, url, port, reused }`，供 GUI 面板获取内嵌地址 |
-| Desktop GUI | `gui/plugin.toml`、`gui/init.js` | 会话右侧「Rokid Remote」面板（`Embeds` 内嵌本机 Web 面板）；命令 `/rokid-remote` 打开、`重新加载 Rokid Remote 面板` 重载 |
+| Desktop GUI | `gui/plugin.toml`、`gui/init.js` | 命令 `/rokid-remote`：RPC 取宿主地址 → `Browser.OpenAsync` 在会话侧栏浏览器页签打开 Web 面板（输入转发可靠）；「重新加载 Rokid Remote 面板」重载页签；跟随 OpenCode 明暗主题 |
 
 本机 Web 宿主由 `lib/local-host.js` 实现，独立 Web 版（`standalone/server.js`）与 OpenCode 插件共用同一份代码；`lib/local-host.js` 同时挂载主插件路由与命令中心路由。
 
@@ -47,16 +47,17 @@ OpenCode 会自动发现 `~/.config/opencode/plugins/` 下的插件目录（服�
 ### 依赖
 
 - OpenCode `2.6.6`（V2 插件 API；GUI 插件 contract `1.22`）
-- 面板内嵌需要 OpenCode Desktop，插件申请能力：`embeds`、`server-rpc`
+- 桌面面板使用 OpenCode Browser 页签，插件申请能力：`embeds`、`server-rpc`（需要 Desktop 的浏览器引擎）
 - 投屏/设备功能需要本机 `adb`、仓库内 `vendor/scrcpy-server*`、`node_modules/react*`（与 DSH 版一致）
 
 ## 使用
 
 ### 桌面 GUI 面板
 
-- 命令面板 / 斜杠命令 `/rokid-remote`，或在会话右侧「+」里选 **Rokid Remote**。
-- 面板首次渲染调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Embeds.CreateAsync` 内嵌该页面；URL 会带 `?theme=dark|light` 跟随 OpenCode 当前主题（`Theme.IsDark()` / `Theme.Changed`，主题切换自动重建），独立打开无参数时跟随系统 `prefers-color-scheme`。
-- 失败时显示原因、**重试** 与 **在浏览器打开**（回退到 `http://127.0.0.1:45731`）。
+- 命令面板 / 斜杠命令 `/rokid-remote`，或命令面板执行 **打开 Rokid Remote 面板**。
+- 命令执行时调用 RPC `rokid-remote.status` 拿到本机 Web 宿主地址，再用 `Browser.OpenAsync` 在**会话侧栏浏览器页签**打开该页面（URL 带 `?theme=dark|light` 跟随 OpenCode 当前主题，`Theme.Changed` 时自动重新导航）。
+- 之前用 `ui.embed` 内嵌 webview，但 OpenCode Desktop 当前版本里嵌入页收不到鼠标点击（页面在普通浏览器页签里点击正常），所以改为 Browser 页签；宿主地址变化或页签关闭后再次执行命令即可重新打开。
+- 失败时（RPC 不可用 / 浏览器页签不可用）用 Toast 提示；浏览器页签不可用时回退系统浏览器（`http://127.0.0.1:45731`）。
 
 ### Agent 工具
 
@@ -107,13 +108,13 @@ curl http://127.0.0.1:45731/remote/command/state
 - 同一台机器上可能有多个 OpenCode server 进程（桌面端 / CLI / 独立 Web 版）。每个 OpenCode server 进程各自持有一份本机宿主：首选 45731，被占用时顺延端口，**不复用其它进程的宿主**（复用会让宿主随另一个进程退出而消失）；GUI 面板通过 RPC 取当前进程的实际地址，聚焦时发现地址变化会自动重建内嵌页。
 - 插件卸载/热重载默认保活宿主（`ROKID_REMOTE_OPENCODE_KEEPALIVE`），投屏会话与面板后端不会随插件重载断开；OpenCode server 进程退出时宿主一起回收。
 - MRC 设备端只允许一个 viewer：OpenCode 面板、DSH 面板、独立 Web 版不要同时拉同一台设备的 MRC。
-- 内嵌 Web 面板依赖浏览器引擎支持 WebSocket / WebCodecs（不支持时仍可在系统浏览器打开同一地址）。
+- 内嵌 Web 面板需要 OpenCode Browser 引擎（WebSocket / WebCodecs）；不可用时自动回退系统浏览器打开同一地址。
 - 本子包为 `private` 本地插件，不发布 npm；不设置 `"type": "module"`，服务端入口用 `.mjs`，`gui/init.js` 保持 CommonJS（OpenCode Desktop GUI 插件约定）。
 
 ## 验证
 
 ```sh
-node --test "opencode/test/*.test.mjs"   # 34 个用例：宿主/复用/保活/工具/服务端/GUI 桩（含主题）/清单
+node --test "opencode/test/*.test.mjs"   # 33 个用例：宿主/复用/保活/工具/服务端/GUI 桩（含主题）/清单
 node --check lib/local-host.js && node --check standalone/server.js
 node --test "test/*.test.js"             # 原有 85 个用例不回归
 ```
