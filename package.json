@@ -28,6 +28,7 @@
   ],
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
+    "test:opencode": "node --test \"opencode/test/*.test.mjs\"",
     "standalone": "node standalone/server.js"
   },
   "dsh": {

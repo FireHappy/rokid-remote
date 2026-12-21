@@ -129,6 +129,14 @@ node standalone/server.js
 - 浏览器必须能连到本机服务；截图/录屏走浏览器 Canvas，scrcpy 画面走 WebCodecs，MRC 画面走本机宿主转发。
 - MRC 由宿主进程作为设备侧唯一 viewer（设备端单 viewer）：独立 Web 版与 DSH 面板是两个宿主进程，不要同时对同一设备拉 MRC。
 
+## OpenCode 插件（`opencode/`）
+
+`opencode/` 是同一套内核的 OpenCode 插件包（服务端 + Desktop GUI 面板），详见 [opencode/README.md](opencode/README.md)：
+
+- 服务端 `opencode/server.mjs`：在 OpenCode server 进程内启动 `lib/local-host.js`（复用 `/remote/*` 与 `/remote/command/*` 路由），注册 `rokid_remote`、`rokid_remote_command` 工具与 `rokid-remote.status` RPC。
+- GUI `opencode/gui/`：会话侧栏「Rokid Remote」面板，通过 RPC 拿到宿主地址后用 `Embeds` 内嵌现有 Web 面板；命令 `/rokid-remote` 打开。
+- 安装：把 `opencode/` 软链进 `~/.config/opencode/plugins/opencode-rokid-remote`（或写进 `opencode.json` 的 `plugins`）；验证：`npm run test:opencode`。
+
 ## 实时画面（scrcpy）
 
 不调用桌面 scrcpy 客户端，直接按协议跟设备说话（`src/scrcpy/session.js`）。

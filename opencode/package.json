@@ -1,0 +1,33 @@
+{
+  "name": "opencode-rokid-remote",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenCode plugin: Rokid Remote panel (scrcpy/MRC live view + UXR camera control) and agent tools",
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "rokid-remote",
+    "uxr",
+    "scrcpy",
+    "mrc"
+  ],
+  "main": "./server.mjs",
+  "exports": {
+    ".": "./server.mjs",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./rpc.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "server.mjs",
+    "host.mjs",
+    "tools.mjs",
+    "rpc.mjs",
+    "gui",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}
