@@ -26,8 +26,9 @@
 8. **cmd 运行状态枚举**：命令中心 `CommandCenter` 结束状态是 `done`（不是 `completed`）。
 9. **显示下拉**：「显示」文字标签也做成按钮可点（之前只有右侧胶囊按钮可点）；已在 Chromium 浏览器实测按钮→菜单→选项链路正常。
 10. **独立 Web 面板主题适配**：`standalone/app.css` 变量移到 `:root`，支持 `html[data-theme="dark"]`（OpenCode GUI 传 `?theme=dark|light`，`Theme.Changed` 自动重新导航）与 `@media (prefers-color-scheme: dark)`（独立打开跟随系统）；深色 bg `#151515` / text `#ededed` 对齐 OpenCode 深色主题。已在 Dark 模式截图验证。
-11. **OpenCode Desktop `ui.embed` 点击无响应**（两轮用户反馈：显示下拉点不开）：同页面在浏览器页签（Browser 引擎）里 Chromium 实测按钮→菜单→选项正常；说明是 Desktop 嵌入 webview 的输入转发/焦点问题，不是页面逻辑（后端宿主失联问题已在 2fd3845 修掉，主题在 7c18109 适配）。
-    → GUI 改为 `Browser.OpenAsync({ url })` 在会话侧栏打开浏览器页签，不再用 `ui.embed`；`capabilities=["embeds","server-rpc"]`，`/rokid-remote` 打开，reload 命令复用/重载已开页签，Browser 不可用回退 `System.OpenExternal`，RPC 失败用 `Toast.Error`。
+11. **OpenCode Desktop `ui.embed` 点击无响应**（多轮用户反馈：显示下拉点不开）：同页面在浏览器页签（Browser 引擎）里 Chromium 实测按钮→菜单→选项正常。排除页面逻辑与后端失联（后端宿主已按进程保活），怀疑是内嵌 surface 的 viewport/命中区域不一致（最初用 props.width/height 兜底 480×640 创建，可能和实际面板尺寸不同）。
+    → 2026-12-21 最终按用户要求保留侧栏逻辑：恢复 `ui.embed` 面板，不再开 Browser 页签（中间版本 d3a3dd9 曾改为 Browser 页签、e4c61ce 曾做启动器入口，均被用户否决）。
+    → 修复尝试：等 `props.width/height` 有效再 `Embeds.CreateAsync({ width, height })`；`ui.embed` 直接作为面板根节点（去掉外层 `ui.col` 包装）；面板尺寸变化防抖重建、主题/宿主变化重建，确保 viewport 与命中区域一致。待用户重载 GUI 插件验证点击是否恢复。
 
 ## 验证
 

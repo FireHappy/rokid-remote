@@ -8,13 +8,6 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const guiDir = path.resolve(here, '..', 'gui')
 const require = Module.createRequire(import.meta.url)
 
-const fakePlugin = {
-  contract: '1.22',
-  defineWindow(setup) {
-    return { kind: 'window', setup }
-  },
-}
-
 function makeNode(tag, props, children) {
   return { tag, props: props || {}, children: (children || []).flat(Infinity).filter((c) => c != null && c !== false) }
 }
@@ -26,6 +19,14 @@ const fakeUi = {
   icon: (name, props) => makeNode('icon', { ...(props || {}), name }, []),
   loader: (props) => makeNode('loader', props || {}, []),
   button: (props) => makeNode('button', props || {}, []),
+  embed: (props) => makeNode('embed', props || {}, []),
+}
+
+const fakePlugin = {
+  contract: '1.22',
+  defineWindow(setup) {
+    return { kind: 'window', setup }
+  },
 }
 
 function loadGui() {
@@ -63,29 +64,24 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function makeTab() {
-  const tab = {
-    open: true,
-    navigated: [],
-    reloaded: 0,
-    IsOpen: () => tab.open,
-    Navigate: (url) => tab.navigated.push(url),
-    Reload: () => {
-      tab.reloaded += 1
-    },
-    Close: () => {
-      tab.open = false
-    },
-  }
-  return tab
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function setupHost(options = {}) {
   const added = []
-  const calls = { rpc: [], open: [], external: [], toasts: [], closedPanels: [] }
+  const calls = {
+    rpc: [],
+    create: [],
+    close: [],
+    reload: [],
+    external: [],
+    openPanel: [],
+  }
+  let nextEmbed = 1
+  const embedStates = new Map()
   let darkTheme = options.dark === true
   const themeChanged = createSignal()
-  let tabs = []
   let rpcImpl =
     options.rpc ||
     (async () => ({
@@ -96,41 +92,45 @@ function setupHost(options = {}) {
     }))
 
   const services = {
+    Layout: {
+      OpenPanel: (id) => calls.openPanel.push(id),
+    },
     Server: {
       async RpcAsync(...args) {
         calls.rpc.push(args)
         return rpcImpl(...args)
       },
     },
-    Browser: options.browser === false
-      ? null
-      : {
-          async OpenAsync(spec) {
-            calls.open.push(spec)
-            if (options.openReturnsNull) return null
-            const tab = makeTab()
-            tabs.push(tab)
-            return tab
-          },
-        },
+    Embeds: {
+      Available: () => options.available !== false,
+      async CreateAsync(opts) {
+        if (options.createFail) return ''
+        const id = `embed-${nextEmbed++}`
+        calls.create.push(opts)
+        embedStates.set(id, { status: 'ready', url: opts.url, error: '' })
+        return id
+      },
+      State: (id) => embedStates.get(id),
+      Close: (id) => {
+        calls.close.push(id)
+        embedStates.delete(id)
+      },
+      Reload: (id) => calls.reload.push(id),
+      Changed: createSignal(),
+    },
     System: {
       OpenExternal: (url) => calls.external.push(url),
-    },
-    Toast: {
-      Error: (title, message) => calls.toasts.push({ title, message }),
     },
     Theme: {
       IsDark: () => darkTheme,
       Changed: themeChanged,
-    },
-    Layout: {
-      ClosePanel: (id) => calls.closedPanels.push(id),
     },
   }
 
   const ctx = {
     GetService: (name) => services[name] || null,
     CreateSignal: createSignal,
+    Disposing: createSignal(),
     AddCommand: (spec) => added.push({ kind: 'command', spec }),
     AddPanel: (spec) => added.push({ kind: 'panel', spec }),
   }
@@ -144,8 +144,7 @@ function setupHost(options = {}) {
     panel,
     view,
     calls,
-    tabs,
-    tab: () => tabs[tabs.length - 1],
+    embedStates,
     setRpc: (fn) => {
       rpcImpl = fn
     },
@@ -156,42 +155,163 @@ function setupHost(options = {}) {
   }
 }
 
-test('gui: 注册 /rokid-remote 打开与重新加载命令', () => {
+test('gui: 注册侧栏面板与打开/重新加载命令', () => {
   const host = setupHost()
-  assert.deepEqual(host.commands.map((item) => item.id), ['open', 'reload'])
+  assert.ok(host.panel)
+  assert.equal(host.panel.id, 'main')
+  assert.equal(host.panel.icon, 'rokid')
+  assert.notEqual(host.panel.transient, true)
   const open = host.commands.find((item) => item.id === 'open')
   assert.equal(open.slash.name, 'rokid-remote')
-  assert.equal(open.requiresSession, true)
+  open.run()
+  assert.deepEqual(host.calls.openPanel, ['main'])
 })
 
-test('gui: 打开命令通过 RPC 取地址并用 Browser 页签打开（带主题参数）', async () => {
+test('gui: 首次渲染等待有效尺寸后创建内嵌面板，直接作为根节点渲染', async () => {
   const host = setupHost()
-  await host.commands[0].run()
+  const first = host.panel.render(host.view, { width: 0, height: 0 })
+  assert.equal(first.tag, 'col')
+  await flush()
+  assert.equal(host.calls.rpc.length, 0)
+
+  host.panel.render(host.view, { width: 560, height: 700 })
+  await flush()
+  await flush()
   assert.equal(host.calls.rpc.length, 1)
   assert.deepEqual(host.calls.rpc[0], ['rokid-remote', 'status', {}])
-  assert.equal(host.calls.open.length, 1)
-  assert.equal(host.calls.open[0].url, 'http://127.0.0.1:45731/?theme=light')
+  assert.equal(host.calls.create.length, 1)
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
+  assert.equal(host.calls.create[0].width, 560)
+  assert.equal(host.calls.create[0].height, 700)
+
+  const ready = host.panel.render(host.view, { width: 560, height: 700 })
+  assert.equal(ready.tag, 'embed')
+  assert.equal(ready.props.embed, 'embed-1')
+  assert.equal(ready.props.w, 'full')
+  assert.equal(ready.props.h, 'full')
 })
 
-test('gui: 深色主题传给页面，主题切换时重新导航当前页签', async () => {
+test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功后可内嵌', async () => {
+  let fail = true
+  const host = setupHost({
+    rpc: async () => {
+      if (fail) return { ok: false, status: 404, error: 'rpc.unavailable', text: '' }
+      return {
+        ok: true,
+        status: 200,
+        json: { ok: true, url: 'http://127.0.0.1:45732', port: 45732, reused: false },
+        text: '',
+      }
+    },
+  })
+  host.panel.render(host.view, { width: 500, height: 500 })
+  await flush()
+  await flush()
+
+  const errorView = host.panel.render(host.view, { width: 500, height: 500 })
+  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
+  assert.ok(texts.some((line) => line.includes('Rokid Remote 面板不可用')))
+  assert.ok(texts.some((line) => line.includes('rpc.unavailable')))
+  const row = errorView.children.find((child) => child.tag === 'row')
+  const buttons = row.children.filter((child) => child.tag === 'button')
+  assert.deepEqual(buttons.map((child) => child.props.text), ['重试', '在浏览器打开'])
+
+  buttons[1].props.onPress()
+  assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
+
+  fail = false
+  buttons[0].props.onPress()
+  await flush()
+  host.panel.render(host.view, { width: 500, height: 500 })
+  await flush()
+  await flush()
+  const ready = host.panel.render(host.view, { width: 500, height: 500 })
+  assert.equal(ready.tag, 'embed')
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45732/?theme=light')
+})
+
+test('gui: 不支持内嵌时给出错误提示', async () => {
+  const host = setupHost({ available: false })
+  host.panel.render(host.view, { width: 500, height: 500 })
+  await flush()
+  await flush()
+  const errorView = host.panel.render(host.view, { width: 500, height: 500 })
+  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
+  assert.ok(texts.some((line) => line.includes('不支持内嵌网页')))
+  assert.equal(host.calls.rpc.length, 0)
+})
+
+test('gui: 深色主题传给内嵌页，主题切换自动重建', async () => {
   const host = setupHost({ dark: true })
-  await host.commands[0].run()
-  assert.equal(host.calls.open[0].url, 'http://127.0.0.1:45731/?theme=dark')
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=dark')
 
   host.setDark(false)
-  assert.deepEqual(host.tab().navigated, ['http://127.0.0.1:45731/?theme=light'])
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light')
 })
 
-test('gui: RPC 失败时提示错误，不打开页签', async () => {
+test('gui: 面板尺寸变化防抖重建内嵌页，保持 viewport 与命中区域一致', async () => {
+  const host = setupHost()
+  host.panel.render(host.view, { width: 500, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].width, 500)
+  assert.equal(host.calls.create[0].height, 600)
+
+  host.panel.render(host.view, { width: 520, height: 640 })
+  await delay(260)
+  host.panel.render(host.view, { width: 520, height: 640 })
+  await flush()
+  await flush()
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  assert.equal(host.calls.create[1].width, 520)
+  assert.equal(host.calls.create[1].height, 640)
+})
+
+test('gui: 聚焦时发现宿主地址变化会自动重建内嵌页', async () => {
+  let currentUrl = 'http://127.0.0.1:45731'
   const host = setupHost({
-    rpc: async () => ({ ok: false, status: 404, error: 'rpc.unavailable', text: '' }),
+    rpc: async () => ({
+      ok: true,
+      status: 200,
+      json: { ok: true, url: currentUrl, port: Number(currentUrl.split(':').pop()), reused: false },
+      text: '',
+    }),
   })
-  await host.commands[0].run()
-  assert.equal(host.calls.open.length, 0)
-  assert.equal(host.calls.external.length, 0)
-  assert.equal(host.calls.toasts.length, 1)
-  assert.match(host.calls.toasts[0].message, /rpc\.unavailable/)
-  assert.match(host.calls.toasts[0].message, /opencode-rokid-remote/)
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
+
+  currentUrl = 'http://127.0.0.1:45733'
+  host.panel.onFocus({})
+  await flush()
+  await flush()
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45733/?theme=light')
+})
+
+test('gui: 重新加载命令重载内嵌页，关闭面板释放 embed', async () => {
+  const host = setupHost()
+  host.panel.render(host.view, { width: 520, height: 600 })
+  await flush()
+  await flush()
+
+  const reload = host.commands.find((item) => item.id === 'reload')
+  reload.run()
+  assert.deepEqual(host.calls.reload, ['embed-1'])
+
+  host.panel.onClose({})
+  assert.deepEqual(host.calls.close, ['embed-1'])
 })
 
 test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
@@ -203,68 +323,20 @@ test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
       text: '',
     }),
   })
-  await host.commands[0].run()
-  assert.equal(host.calls.open[0].url, 'http://127.0.0.1:45733/?theme=light')
+  host.panel.render(host.view, { width: 500, height: 500 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733/?theme=light')
 })
 
-test('gui: Browser 不可用时回退系统浏览器', async () => {
-  const host = setupHost({ browser: false })
-  await host.commands[0].run()
-  assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
-})
-
-test('gui: Browser.OpenAsync 返回空时回退系统浏览器', async () => {
-  const host = setupHost({ openReturnsNull: true })
-  await host.commands[0].run()
-  assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
-})
-
-test('gui: 侧栏面板入口在选中时自动打开页签并收起自身', async () => {
+test('gui: embed 状态 error 时显示错误视图', async () => {
   const host = setupHost()
-  assert.ok(host.panel)
-  assert.equal(host.panel.transient, true)
-  const loading = host.panel.render(host.view, { width: 420, height: 600 })
-  assert.equal(loading.children[0].tag, 'loader')
-
-  host.panel.onFocus({})
+  host.panel.render(host.view, { width: 520, height: 600 })
   await flush()
   await flush()
-  assert.equal(host.calls.open.length, 1)
-  assert.equal(host.calls.open[0].url, 'http://127.0.0.1:45731/?theme=light')
-  assert.deepEqual(host.calls.closedPanels, ['main'])
-})
-
-test('gui: 侧栏面板打开失败时显示错误与重试按钮', async () => {
-  const host = setupHost({
-    rpc: async () => ({ ok: false, status: 404, error: 'rpc.unavailable', text: '' }),
-  })
-  host.panel.onFocus({})
-  await flush()
-  await flush()
-  const errorView = host.panel.render(host.view, { width: 420, height: 600 })
-  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
-  assert.ok(texts.some((line) => line.includes('打开失败')))
-  assert.ok(texts.some((line) => line.includes('rpc.unavailable')))
-  const row = errorView.children.find((child) => child.tag === 'row')
-  const buttons = row.children.filter((child) => child.tag === 'button')
-  assert.deepEqual(buttons.map((child) => child.props.text), ['重试', '在浏览器打开'])
-  assert.deepEqual(host.calls.closedPanels, [])
-
-  buttons[1].props.onPress()
-  assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
-})
-
-test('gui: 重新加载复用已打开页签，关闭后重新打开', async () => {
-  const host = setupHost()
-  await host.commands[0].run()
-  assert.equal(host.calls.open.length, 1)
-
-  await host.commands[1].run()
-  assert.equal(host.calls.open.length, 1)
-  assert.deepEqual(host.tab().navigated, ['http://127.0.0.1:45731/?theme=light'])
-
-  host.tab().open = false
-  await host.commands[1].run()
-  await flush()
-  assert.equal(host.calls.open.length, 2)
+  host.embedStates.get('embed-1').status = 'error'
+  host.embedStates.get('embed-1').error = 'navigation refused'
+  const view = host.panel.render(host.view, { width: 520, height: 600 })
+  const texts = view.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
+  assert.ok(texts.some((line) => line.includes('navigation refused')))
 })
