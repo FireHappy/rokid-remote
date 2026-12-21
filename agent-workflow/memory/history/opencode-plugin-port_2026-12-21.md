@@ -28,7 +28,12 @@
 10. **独立 Web 面板主题适配**：`standalone/app.css` 变量移到 `:root`，支持 `html[data-theme="dark"]`（OpenCode GUI 传 `?theme=dark|light`，`Theme.Changed` 自动重新导航）与 `@media (prefers-color-scheme: dark)`（独立打开跟随系统）；深色 bg `#151515` / text `#ededed` 对齐 OpenCode 深色主题。已在 Dark 模式截图验证。
 11. **OpenCode Desktop `ui.embed` 点击无响应**（多轮用户反馈：显示下拉点不开）：同页面在浏览器页签（Browser 引擎）里 Chromium 实测按钮→菜单→选项正常。排除页面逻辑与后端失联（后端宿主已按进程保活），怀疑是内嵌 surface 的 viewport/命中区域不一致（最初用 props.width/height 兜底 480×640 创建，可能和实际面板尺寸不同）。
     → 2026-12-21 最终按用户要求保留侧栏逻辑：恢复 `ui.embed` 面板，不再开 Browser 页签（中间版本 d3a3dd9 曾改为 Browser 页签、e4c61ce 曾做启动器入口，均被用户否决）。
-    → 修复尝试：等 `props.width/height` 有效再 `Embeds.CreateAsync({ width, height })`；`ui.embed` 直接作为面板根节点（去掉外层 `ui.col` 包装）；面板尺寸变化防抖重建、主题/宿主变化重建，确保 viewport 与命中区域一致。待用户重载 GUI 插件验证点击是否恢复。
+    → 修复尝试 1（a7a0bfe）：等 props 宽高、embed 直接根节点、尺寸变化重建——用户反馈按钮仍无法点击。
+    → 最终方案（0.1.3）：查看 OpenCode Desktop 源码（plugin_host/native/embeds/view.rs）和已发布可交互插件 hermes-panel（opencode-hermes-panel）后发现：
+        1) `ui.embed` 在 plugin 的 AddPanel（会话侧栏页签）里输入不工作；hermes-panel 是把 `ui.embed` 放进 **`window.right` 槽位的自定义右侧 dock**（外加 `window.overlay` 竖排标签），工作正常。
+        2) embed 节点要有稳定 `key`（如 `"rokid-embed"`），渲染树**不要**包 `view.Memo`；`Embeds.CreateAsync` **不传 width/height**（源码默认 640×420 后由 viewport 同步按实际布局自动 resize，传错反而导致坐标/布局不一致）。
+        3) 打开面板和窗口重新可见后要调用 `Layout.Focus("rokid-embed")`（focused_embed_tab 焦点集成）。
+       → 重写 gui/view.js + gui/init.js 为 hermes-panel 同款 dock 结构；保留「+」菜单 transient 入口（onFocus → openDock + ClosePanel）。新增 gui/view.js。待用户 Reload GUI 插件验证。
 
 ## 验证
 

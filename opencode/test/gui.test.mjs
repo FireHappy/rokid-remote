@@ -13,8 +13,9 @@ function makeNode(tag, props, children) {
 }
 
 const fakeUi = {
-  col: (props, children) => makeNode('col', props, children),
+  box: (props, children) => makeNode('box', props, children),
   row: (props, children) => makeNode('row', props, children),
+  col: (props, children) => makeNode('col', props, children),
   text: (content, props) => makeNode('text', { ...(props || {}), content: String(content) }, []),
   icon: (name, props) => makeNode('icon', { ...(props || {}), name }, []),
   loader: (props) => makeNode('loader', props || {}, []),
@@ -37,7 +38,7 @@ function loadGui() {
     return originalLoad.call(this, request, parent, isMain)
   }
   try {
-    delete require.cache[require.resolve(path.join(guiDir, 'init.js'))]
+    for (const name of ['view.js', 'init.js']) delete require.cache[require.resolve(path.join(guiDir, name))]
     return require(path.join(guiDir, 'init.js'))
   } finally {
     Module._load = originalLoad
@@ -68,20 +69,48 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function findTag(node, tag) {
+  if (!node) return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findTag(item, tag)
+      if (found) return found
+    }
+    return null
+  }
+  if (node.tag === tag) return node
+  return findTag(node.children, tag)
+}
+
+function findAll(node, tag, out = []) {
+  if (!node) return out
+  if (Array.isArray(node)) {
+    for (const item of node) findAll(item, tag, out)
+    return out
+  }
+  if (node.tag === tag) out.push(node)
+  findAll(node.children, tag, out)
+  return out
+}
+
 function setupHost(options = {}) {
-  const added = []
+  const callbacks = []
+  const slots = new Map()
   const calls = {
     rpc: [],
     create: [],
     close: [],
-    reload: [],
     external: [],
     openPanel: [],
+    closePanel: [],
+    focus: [],
   }
   let nextEmbed = 1
   const embedStates = new Map()
   let darkTheme = options.dark === true
   const themeChanged = createSignal()
+  const visibilityChanged = createSignal()
+  const disposing = createSignal()
   let rpcImpl =
     options.rpc ||
     (async () => ({
@@ -94,6 +123,8 @@ function setupHost(options = {}) {
   const services = {
     Layout: {
       OpenPanel: (id) => calls.openPanel.push(id),
+      ClosePanel: (id) => calls.closePanel.push(id),
+      Focus: (key) => calls.focus.push(key),
     },
     Server: {
       async RpcAsync(...args) {
@@ -115,7 +146,6 @@ function setupHost(options = {}) {
         calls.close.push(id)
         embedStates.delete(id)
       },
-      Reload: (id) => calls.reload.push(id),
       Changed: createSignal(),
     },
     System: {
@@ -125,26 +155,37 @@ function setupHost(options = {}) {
       IsDark: () => darkTheme,
       Changed: themeChanged,
     },
+    App: {
+      VisibilityChanged: visibilityChanged,
+    },
   }
 
   const ctx = {
     GetService: (name) => services[name] || null,
     CreateSignal: createSignal,
-    Disposing: createSignal(),
-    AddCommand: (spec) => added.push({ kind: 'command', spec }),
-    AddPanel: (spec) => added.push({ kind: 'panel', spec }),
+    Disposing: disposing,
+    AddCommand: (spec) => callbacks.push({ kind: 'command', spec }),
+    AddPanel: (spec) => callbacks.push({ kind: 'panel', spec }),
+    AddSlot: (spec) => {
+      slots.set(spec.id, spec)
+      callbacks.push({ kind: 'slot', spec })
+    },
   }
   const definition = loadGui()
   definition.setup(ctx)
-  const commands = added.filter((item) => item.kind === 'command').map((item) => item.spec)
-  const panel = added.find((item) => item.kind === 'panel')?.spec
+  const commands = callbacks.filter((item) => item.kind === 'command').map((item) => item.spec)
+  const panel = callbacks.find((item) => item.kind === 'panel')?.spec
   const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
+  const renderSlot = (id, props = {}) => slots.get(id).render(view, { width: 1200, height: 800, ...props })
   return {
     commands,
     panel,
+    slots,
+    renderSlot,
     view,
     calls,
     embedStates,
+    disposing,
     setRpc: (fn) => {
       rpcImpl = fn
     },
@@ -155,43 +196,78 @@ function setupHost(options = {}) {
   }
 }
 
-test('gui: 注册侧栏面板与打开/重新加载命令', () => {
+test('gui: 注册命令、启动入口面板与窗口槽位（右侧 dock / 竖排标签 / 宽度测量）', () => {
   const host = setupHost()
+  assert.deepEqual(host.commands.map((item) => item.id), ['open', 'reload'])
+  assert.equal(host.commands.find((item) => item.id === 'open').slash.name, 'rokid-remote')
   assert.ok(host.panel)
-  assert.equal(host.panel.id, 'main')
-  assert.equal(host.panel.icon, 'rokid')
-  assert.notEqual(host.panel.transient, true)
-  const open = host.commands.find((item) => item.id === 'open')
-  assert.equal(open.slash.name, 'rokid-remote')
-  open.run()
-  assert.deepEqual(host.calls.openPanel, ['main'])
+  assert.equal(host.panel.transient, true)
+  assert.ok(host.slots.has('measure'))
+  assert.equal(host.slots.get('measure').at, 'window.bottom')
+  assert.ok(host.slots.has('dock'))
+  assert.equal(host.slots.get('dock').at, 'window.right')
+  assert.ok(host.slots.has('rail'))
+  assert.equal(host.slots.get('rail').at, 'window.overlay')
 })
 
-test('gui: 首次渲染等待有效尺寸后创建内嵌面板，直接作为根节点渲染', async () => {
+test('gui: 打开命令后创建内嵌页（不传宽高）并渲染到右侧 dock，且聚焦 embed', async () => {
   const host = setupHost()
-  const first = host.panel.render(host.view, { width: 0, height: 0 })
-  assert.equal(first.tag, 'col')
-  await flush()
-  assert.equal(host.calls.rpc.length, 0)
+  assert.equal(host.renderSlot('dock'), null)
 
-  host.panel.render(host.view, { width: 560, height: 700 })
+  host.commands.find((item) => item.id === 'open').run()
   await flush()
   await flush()
   assert.equal(host.calls.rpc.length, 1)
   assert.deepEqual(host.calls.rpc[0], ['rokid-remote', 'status', {}])
   assert.equal(host.calls.create.length, 1)
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
-  assert.equal(host.calls.create[0].width, 560)
-  assert.equal(host.calls.create[0].height, 700)
+  assert.equal(host.calls.create[0].width, undefined)
+  assert.equal(host.calls.create[0].height, undefined)
 
-  const ready = host.panel.render(host.view, { width: 560, height: 700 })
-  assert.equal(ready.tag, 'embed')
-  assert.equal(ready.props.embed, 'embed-1')
-  assert.equal(ready.props.w, 'full')
-  assert.equal(ready.props.h, 'full')
+  const tree = host.renderSlot('dock')
+  assert.ok(tree)
+  const embed = findTag(tree, 'embed')
+  assert.ok(embed)
+  assert.equal(embed.props.embed, 'embed-1')
+  assert.equal(embed.props.key, 'rokid-embed')
+  assert.equal(embed.props.grow, 1)
+
+  await delay(220)
+  assert.ok(host.calls.focus.includes('rokid-embed'))
+
+  const railTree = host.renderSlot('rail')
+  const tab = findTag(railTree, 'box')
+  assert.ok(tab)
+  assert.equal(tab.props.key, 'rokid-rail-tab')
+  assert.ok(tab.props.pin === undefined)
 })
 
-test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功后可内嵌', async () => {
+test('gui: 竖排标签点击可收起 dock，再点重新打开', async () => {
+  const host = setupHost()
+  host.commands.find((item) => item.id === 'open').run()
+  await flush()
+  await flush()
+  let tab = findTag(host.renderSlot('rail'), 'box')
+  tab.props.onPress()
+  assert.equal(host.renderSlot('dock'), null)
+  tab = findTag(host.renderSlot('rail'), 'box')
+  tab.props.onPress()
+  await flush()
+  await flush()
+  assert.ok(host.renderSlot('dock'))
+  assert.equal(host.calls.create.length, 1)
+})
+
+test('gui: 侧栏启动入口选中时打开 dock 并收起自身', async () => {
+  const host = setupHost()
+  host.panel.onFocus({})
+  await flush()
+  await flush()
+  assert.ok(host.renderSlot('dock'))
+  assert.deepEqual(host.calls.closePanel, ['main'])
+})
+
+test('gui: RPC 失败时 dock 内显示错误与重试/浏览器打开按钮', async () => {
   let fail = true
   const host = setupHost({
     rpc: async () => {
@@ -204,17 +280,16 @@ test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功�
       }
     },
   })
-  host.panel.render(host.view, { width: 500, height: 500 })
+  host.commands.find((item) => item.id === 'open').run()
   await flush()
   await flush()
 
-  const errorView = host.panel.render(host.view, { width: 500, height: 500 })
-  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
+  let tree = host.renderSlot('dock')
+  const texts = findAll(tree, 'text').map((node) => node.props.content)
   assert.ok(texts.some((line) => line.includes('Rokid Remote 面板不可用')))
   assert.ok(texts.some((line) => line.includes('rpc.unavailable')))
-  const row = errorView.children.find((child) => child.tag === 'row')
-  const buttons = row.children.filter((child) => child.tag === 'button')
-  assert.deepEqual(buttons.map((child) => child.props.text), ['重试', '在浏览器打开'])
+  const buttons = findAll(tree, 'button')
+  assert.deepEqual(buttons.map((node) => node.props.text), ['重试', '在浏览器打开'])
 
   buttons[1].props.onPress()
   assert.deepEqual(host.calls.external, ['http://127.0.0.1:45731/?theme=light'])
@@ -222,96 +297,44 @@ test('gui: RPC 失败显示错误与重试/浏览器打开按钮，重试成功�
   fail = false
   buttons[0].props.onPress()
   await flush()
-  host.panel.render(host.view, { width: 500, height: 500 })
   await flush()
-  await flush()
-  const ready = host.panel.render(host.view, { width: 500, height: 500 })
-  assert.equal(ready.tag, 'embed')
+  tree = host.renderSlot('dock')
+  const embed = findTag(tree, 'embed')
+  assert.ok(embed)
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45732/?theme=light')
 })
 
-test('gui: 不支持内嵌时给出错误提示', async () => {
-  const host = setupHost({ available: false })
-  host.panel.render(host.view, { width: 500, height: 500 })
-  await flush()
-  await flush()
-  const errorView = host.panel.render(host.view, { width: 500, height: 500 })
-  const texts = errorView.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
-  assert.ok(texts.some((line) => line.includes('不支持内嵌网页')))
-  assert.equal(host.calls.rpc.length, 0)
-})
-
-test('gui: 深色主题传给内嵌页，主题切换自动重建', async () => {
+test('gui: 主题切换会用新主题重建内嵌页', async () => {
   const host = setupHost({ dark: true })
-  host.panel.render(host.view, { width: 520, height: 600 })
+  host.commands.find((item) => item.id === 'open').run()
   await flush()
   await flush()
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=dark')
 
   host.setDark(false)
-  host.panel.render(host.view, { width: 520, height: 600 })
   await flush()
   await flush()
-  assert.deepEqual(host.calls.close, ['embed-1'])
   assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light')
+  assert.deepEqual(host.calls.close, ['embed-1'])
+  const embed = findTag(host.renderSlot('dock'), 'embed')
+  assert.equal(embed.props.embed, 'embed-2')
 })
 
-test('gui: 面板尺寸变化防抖重建内嵌页，保持 viewport 与命中区域一致', async () => {
+test('gui: 重新加载命令重建内嵌页；插件卸载释放 embed', async () => {
   const host = setupHost()
-  host.panel.render(host.view, { width: 500, height: 600 })
+  host.commands.find((item) => item.id === 'open').run()
   await flush()
   await flush()
-  assert.equal(host.calls.create[0].width, 500)
-  assert.equal(host.calls.create[0].height, 600)
+  assert.equal(host.calls.create.length, 1)
 
-  host.panel.render(host.view, { width: 520, height: 640 })
-  await delay(260)
-  host.panel.render(host.view, { width: 520, height: 640 })
+  host.commands.find((item) => item.id === 'reload').run()
   await flush()
   await flush()
+  assert.equal(host.calls.create.length, 2)
   assert.deepEqual(host.calls.close, ['embed-1'])
-  assert.equal(host.calls.create[1].width, 520)
-  assert.equal(host.calls.create[1].height, 640)
-})
 
-test('gui: 聚焦时发现宿主地址变化会自动重建内嵌页', async () => {
-  let currentUrl = 'http://127.0.0.1:45731'
-  const host = setupHost({
-    rpc: async () => ({
-      ok: true,
-      status: 200,
-      json: { ok: true, url: currentUrl, port: Number(currentUrl.split(':').pop()), reused: false },
-      text: '',
-    }),
-  })
-  host.panel.render(host.view, { width: 520, height: 600 })
-  await flush()
-  await flush()
-  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light')
-
-  currentUrl = 'http://127.0.0.1:45733'
-  host.panel.onFocus({})
-  await flush()
-  await flush()
-  assert.deepEqual(host.calls.close, ['embed-1'])
-  host.panel.render(host.view, { width: 520, height: 600 })
-  await flush()
-  await flush()
-  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45733/?theme=light')
-})
-
-test('gui: 重新加载命令重载内嵌页，关闭面板释放 embed', async () => {
-  const host = setupHost()
-  host.panel.render(host.view, { width: 520, height: 600 })
-  await flush()
-  await flush()
-
-  const reload = host.commands.find((item) => item.id === 'reload')
-  reload.run()
-  assert.deepEqual(host.calls.reload, ['embed-1'])
-
-  host.panel.onClose({})
-  assert.deepEqual(host.calls.close, ['embed-1'])
+  host.disposing.Fire()
+  assert.deepEqual(host.calls.close, ['embed-1', 'embed-2'])
 })
 
 test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
@@ -323,20 +346,8 @@ test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
       text: '',
     }),
   })
-  host.panel.render(host.view, { width: 500, height: 500 })
+  host.commands.find((item) => item.id === 'open').run()
   await flush()
   await flush()
   assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45733/?theme=light')
-})
-
-test('gui: embed 状态 error 时显示错误视图', async () => {
-  const host = setupHost()
-  host.panel.render(host.view, { width: 520, height: 600 })
-  await flush()
-  await flush()
-  host.embedStates.get('embed-1').status = 'error'
-  host.embedStates.get('embed-1').error = 'navigation refused'
-  const view = host.panel.render(host.view, { width: 520, height: 600 })
-  const texts = view.children.filter((child) => child.tag === 'text').map((child) => child.props.content)
-  assert.ok(texts.some((line) => line.includes('navigation refused')))
 })
