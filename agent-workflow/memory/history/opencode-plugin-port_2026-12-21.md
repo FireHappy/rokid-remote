@@ -26,6 +26,7 @@
 8. **cmd 运行状态枚举**：命令中心 `CommandCenter` 结束状态是 `done`（不是 `completed`）。
 9. **显示下拉**：「显示」文字标签也做成按钮可点（之前只有右侧胶囊按钮可点）；已在 Chromium 浏览器实测按钮→菜单→选项链路正常。
 10. **独立 Web 面板主题适配**：`standalone/app.css` 变量移到 `:root`，支持 `html[data-theme="dark"]`（OpenCode GUI 传 `?theme=dark|light`，`Theme.Changed` 自动重新导航）与 `@media (prefers-color-scheme: dark)`（独立打开跟随系统）；深色 bg `#151515` / text `#ededed` 对齐 OpenCode 深色主题。已在 Dark 模式截图验证。
+10. **DSH 同步结果（2026-12-22）**：DSH 可直接用到的移植优化只有共享 `lib/client.js` 的显示标签点击区（profile link 已生效）。另把 OpenCode 新增的 `rokid_remote` 工具同步到 DSH：`lib/remote-tool.js`（纯工具定义）+ `lib/index.js` 捕获 `registerRoute` 的 handler 到 `localRoutes`，`invokeRoute` 合成 req/res 进程内调用（`localInvokeDepth` 让 fence 放行），`ctx.tools.register` 注册；root 插件 `inject` 加 `'tools'`。测试 `test/remote-tool.test.js`（5 例）覆盖映射/错误/截屏/假 adb 集成；根测试 90/90 PASS。OpenCode 专属优化（host.mjs 生命周期、GUI embed、主题 CSS、RPC）不适用于 DSH。
 11. **OpenCode Desktop `ui.embed` 点击无响应**（多轮用户反馈：显示下拉点不开）：同页面在浏览器页签（Browser 引擎）里 Chromium 实测按钮→菜单→选项正常。排除页面逻辑与后端失联（后端宿主已按进程保活），怀疑是内嵌 surface 的 viewport/命中区域不一致（最初用 props.width/height 兜底 480×640 创建，可能和实际面板尺寸不同）。
     → 2026-12-21 最终按用户要求保留侧栏逻辑：恢复 `ui.embed` 面板，不再开 Browser 页签（中间版本 d3a3dd9 曾改为 Browser 页签、e4c61ce 曾做启动器入口，均被用户否决）。
     → 修复尝试 1（a7a0bfe）：等 props 宽高、embed 直接根节点、尺寸变化重建——用户反馈按钮仍无法点击。
