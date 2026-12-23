@@ -32,3 +32,4 @@
 | DEV-033 | P1 | MRC 独立本地服务 + 抢占式租约（跨宿主 DSH/OpenCode 统一仲裁） | - |
 | DEV-034 | P1 | 多页签独立设备选择 + 同设备唯一流（IP/SN 规范 key） | - |
 | DEV-035 | P1 | Rokid Remote 配置跟随会话（每会话独立设备/Display/来源/桥配置） | - |
+| DEV-036 | P1 | OpenCode 面板会话隔离：内嵌页 URL 携带 OpenCode 会话 ID | - |

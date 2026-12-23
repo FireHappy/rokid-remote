@@ -33,6 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Layout = service('Layout')
   const Server = service('Server')
   const System = service('System')
+  const Tabs = service('Tabs')
   const Theme = service('Theme')
   const changed = ctx.CreateSignal()
 
@@ -46,6 +47,10 @@ module.exports = plugin.defineWindow((ctx) => {
   let attemptSeq = 0
   let panelActive = false
   let wasActive = false
+  // 当前面板所属的 OpenCode 会话：内嵌页靠 ?session= 生成客户端 sessionKey，
+  // 否则所有会话共用一个 embed webview 的 sessionStorage，配置会串。（DEV-036）
+  let sessionId = ''
+  let embedSessionId = ''
 
   function fire() {
     if (!disposed) changed.Fire()
@@ -74,14 +79,30 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function themedUrl(base) {
+  function themedUrl(base, session) {
     try {
       const target = new URL(base)
       target.searchParams.set('theme', themeName())
+      const sid = session === undefined ? sessionId : session
+      if (sid) target.searchParams.set('session', sid)
+      else target.searchParams.delete('session')
       return target.toString()
     } catch {
       return base
     }
+  }
+
+  function activeTabSessionId() {
+    try {
+      if (Tabs && typeof Tabs.List === 'function') {
+        const tabs = Tabs.List() || []
+        const active = tabs.find((tab) => tab && tab.active && tab.sessionId)
+        if (active) return String(active.sessionId)
+      }
+    } catch {
+      /* ignore */
+    }
+    return ''
   }
 
   function embedStatus() {
@@ -143,7 +164,8 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       const baseUrl = await fetchBaseUrl()
       if (disposed || seq !== attemptSeq) return
-      const target = themedUrl(baseUrl)
+      const wantedSession = sessionId
+      const target = themedUrl(baseUrl, wantedSession)
       const newId = await Embeds.CreateAsync({
         url: target,
         title: 'Rokid Remote',
@@ -166,6 +188,7 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       const oldId = embedId
       embedId = newId
+      embedSessionId = wantedSession
       url = baseUrl
       phase = 'ready'
       error = ''
@@ -203,6 +226,10 @@ module.exports = plugin.defineWindow((ctx) => {
       runAsync(() => connect())
       return
     }
+    if (phase === 'ready' && embedId && embedSessionId !== sessionId) {
+      runAsync(() => connect())
+      return
+    }
     if (phase === 'ready' && panelActive) delay(0.12, focusEmbed)
   }
 
@@ -230,7 +257,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function openInBrowser() {
     try {
       if (System && typeof System.OpenExternal === 'function') {
-        System.OpenExternal(themedUrl(url || FALLBACK_URL))
+        System.OpenExternal(themedUrl(url || FALLBACK_URL, sessionId))
       }
     } catch {
       /* ignore */
@@ -244,6 +271,15 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   if (Theme && Theme.Changed && typeof Theme.Changed.Connect === 'function') {
     Theme.Changed.Connect(() => {
+      if (embedId) runAsync(() => connect())
+    })
+  }
+  if (Tabs && Tabs.Changed && typeof Tabs.Changed.Connect === 'function') {
+    Tabs.Changed.Connect(() => {
+      if (disposed || !panelActive) return
+      const next = activeTabSessionId()
+      if (!next || next === sessionId) return
+      sessionId = next
       if (embedId) runAsync(() => connect())
     })
   }
@@ -305,13 +341,22 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view, props) => {
       const active = !props || props.active !== false
       panelActive = active
+      const sid = (props && typeof props.sessionId === 'string' && props.sessionId) || activeTabSessionId()
+      if (active && sid && sid !== sessionId) {
+        sessionId = sid
+      }
       if (active && !wasActive) {
         wasActive = true
         delay(0.18, focusEmbed)
       } else if (!active) {
         wasActive = false
       }
-      if (phase === 'idle' || (phase === 'ready' && embedId && !aliveStatus(embedStatus()))) ensure()
+      if (
+        phase === 'idle' ||
+        (phase === 'ready' && embedId && (!aliveStatus(embedStatus()) || embedSessionId !== sessionId))
+      ) {
+        ensure()
+      }
       return panelContent({
         phase,
         error,

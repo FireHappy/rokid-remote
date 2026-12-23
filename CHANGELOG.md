@@ -16,6 +16,7 @@
 - 面板「显示」文字标签也做成可点击（与右侧下拉胶囊同一行为），并给按钮加 `type="button"`。
 
 ### Fixed
+- OpenCode 面板按会话隔离设备选择：内嵌页 URL 增加 `session=<OpenCode sessionId>`（`PanelProps.sessionId`，兜底 `Tabs.List()` 活动 tab），`Tabs.Changed`/会话切换时重建 embed；修复 OpenCode 里所有会话共用同一 embed webview 的 `sessionStorage` 回退 key、切换设备时每个会话同步切换（DEV-036）。
 - 设备能力兜底与别名：Rokid 配置表补充 `RG-station3` 名称别名；客户端在旧服务端未返回 `capabilities` 时用同表按 `info.model/name` 兜底识别（Station3 / RG-station3 仍启用 MRC+UXR，手机仍走 scrcpy 控制，不依赖宿主重启即可先让前端行为正确）。
 - 普通设备（手机等）scrcpy 触摸控制兜底加固：按下时记录控制通道是否成功注入（`viaControl`），松手/取消优先走 scrcpy control channel（`/remote/control` 或视频 WS）发送 up，控制通道未就绪/失败则回退 HTTP `/remote/tap|swipe`（adb input）；pointercancel/lostpointercapture 会补发 up，避免设备端手指卡在按下态。
 - 手机等普通设备误触发「相机接管失败」：客户端缺少 capabilities 时默认按普通设备处理（不启用 MRC/UXR）；ScreenView key 加入设备 serial（切设备彻底重建，清掉上一台 Rokid 设备的相机状态/错误提示与已接管状态）；相机接管提示与错误 note 只在 `uxr` 设备渲染。

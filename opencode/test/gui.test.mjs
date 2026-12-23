@@ -95,6 +95,8 @@ function setupHost(options = {}) {
   let darkTheme = options.dark === true
   const themeChanged = createSignal()
   const visibilityChanged = createSignal()
+  const tabsChanged = createSignal()
+  let activeTabSession = options.activeSession || ''
   const disposing = createSignal()
   let rpcImpl =
     options.rpc ||
@@ -142,6 +144,23 @@ function setupHost(options = {}) {
     App: {
       VisibilityChanged: visibilityChanged,
     },
+    Tabs: {
+      List: () =>
+        activeTabSession
+          ? [
+              {
+                id: 'tab-1',
+                kind: 'session',
+                title: activeTabSession,
+                server: 'local',
+                directory: '',
+                sessionId: activeTabSession,
+                active: true,
+              },
+            ]
+          : [],
+      Changed: tabsChanged,
+    },
   }
 
   const ctx = {
@@ -169,6 +188,10 @@ function setupHost(options = {}) {
     setDark: (value) => {
       darkTheme = value
       themeChanged.Fire()
+    },
+    setTabsSession: (value) => {
+      activeTabSession = value
+      tabsChanged.Fire()
     },
   }
 }
@@ -290,6 +313,38 @@ test('gui: 重新加载命令重建内嵌页，关闭面板释放 embed', async 
 
   host.panel.onClose({})
   assert.deepEqual(host.calls.close, ['embed-1', 'embed-2'])
+})
+
+test('gui: 内嵌页 URL 带当前会话 session，切换会话时重建 embed', async () => {
+  const host = setupHost()
+  host.panel.render(host.view, { active: true, width: 560, height: 700, sessionId: 'ses-a' })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create.length, 1)
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light&session=ses-a')
+
+  host.panel.render(host.view, { active: true, width: 560, height: 700, sessionId: 'ses-b' })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create.length, 2)
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light&session=ses-b')
+  assert.deepEqual(host.calls.close, ['embed-1'])
+})
+
+test('gui: 无 props.sessionId 时用 Tabs.List 活动会话，Tabs.Changed 切会话重建', async () => {
+  const host = setupHost({ activeSession: 'tab-s1' })
+  host.panel.render(host.view, { active: true, width: 500, height: 500 })
+  await flush()
+  await flush()
+  assert.equal(host.calls.create.length, 1)
+  assert.equal(host.calls.create[0].url, 'http://127.0.0.1:45731/?theme=light&session=tab-s1')
+
+  host.setTabsSession('tab-s2')
+  await flush()
+  await flush()
+  assert.equal(host.calls.create.length, 2)
+  assert.equal(host.calls.create[1].url, 'http://127.0.0.1:45731/?theme=light&session=tab-s2')
+  assert.deepEqual(host.calls.close, ['embed-1'])
 })
 
 test('gui: RPC 返回 { output } 包装时同样可解析', async () => {
