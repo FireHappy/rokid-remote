@@ -3,7 +3,7 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.6.0] - 2026-12-23
 
 ### Added
 - Rokid Remote 配置跟随会话：服务端新增会话配置 overlay（`<配置目录>/sessions/<safe>-<hash>.json`，读取时全局默认 + 会话覆盖、`displays` 深合并；`/remote/connect` remember、`/remote/display`、`/remote/bridge/connect` 按 `x-rokid-session` 写本会话，不改全局/其它会话）；`resolveSerial(sessionKey)`、`/remote/state`（设备/Display/桥）、桥目标与状态缓存、scrcpy hub Display/transport 解析、MRC/bridge 默认设备全部按会话配置；客户端每个面板/页签生成稳定 sessionKey（DSH sessionId / 浏览器 tab），所有 `/remote/*` 请求带 `x-rokid-session`、scrcpy 视频/控制 WS 与 MRC stream WS 带 `?session=`，`source`/`mrc-local` 存储按会话隔离，设备下拉切换写入本会话配置；无会话 header 的旧客户端与 agent 工具继续兼容全局配置。
