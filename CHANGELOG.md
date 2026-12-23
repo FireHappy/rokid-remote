@@ -7,6 +7,7 @@
 
 ### Changed
 - Rokid（支持 MRC）设备默认画面来源改为 MRC · Gray：没有显式选过来源时自动切到 MRC；普通设备仍默认 scrcpy（`defaultSourceFor` / `resolveSourceForDevice`）。
+- MRC 与 scrcpy 不再互斥：`startMrcStream` 起流（含幂等复用路径）不再调用 `hub.stop(serial)` 停同设备 scrcpy 会话，同一设备 IP 可在不同标签页同时开启 MRC 与 scrcpy（各自独立建流/订阅）。
 
 ### Fixed
 - 「显示」来源选择没被缓存：首屏 `capabilities` 未到（`mrcSupported=false`）时旧 effect 会把已存的 `mrc:*` 重置成 `scrcpy` 并回写 localStorage；现在等设备状态到位且在线才评估，离线不下结论。来源选择改为按会话 + 设备 serial 记忆（`rokid-remote:sources:<session>`，旧会话级 key 首次迁移）；scrcpy 来源的下拉选中值改以服务端 `device.displayId`（`config.displays[serial]`）为准，切 Display 后立即刷新。

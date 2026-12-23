@@ -231,6 +231,13 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     assert.equal(after.json.sessions[0].running, true)
     assert.equal(after.json.sessions[0].codec, 'h264')
 
+    // MRC 与 scrcpy 不互斥：起 MRC 流不得停掉同设备正在运行的 scrcpy 会话（不同标签页可同时开）
+    const mrcWhileScrcpy = await request(port, 'POST', '/remote/mrc/start', { strategy: 'gray', manual: true })
+    assert.equal(mrcWhileScrcpy.status, 502, '假设备没有 MRC 状态，起流应按失败返回')
+    const afterMrcStart = await request(port, 'GET', '/remote/scrcpy')
+    assert.equal(afterMrcStart.json.sessions.length, 1, 'MRC 起流后 scrcpy 会话应仍在')
+    assert.equal(afterMrcStart.json.sessions[0].running, true, 'scrcpy 会话应保持运行')
+
     const stop = await request(port, 'POST', '/remote/scrcpy/stop', {})
     assert.equal(stop.status, 200)
     assert.equal(stop.json.ok, true)
