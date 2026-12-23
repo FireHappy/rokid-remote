@@ -12,6 +12,7 @@
 - 面板「显示」文字标签也做成可点击（与右侧下拉胶囊同一行为），并给按钮加 `type="button"`。
 
 ### Fixed
+- 普通设备（手机等）scrcpy 触摸控制兜底加固：按下时记录控制通道是否成功注入（`viaControl`），松手/取消优先走 scrcpy control channel（`/remote/control` 或视频 WS）发送 up，控制通道未就绪/失败则回退 HTTP `/remote/tap|swipe`（adb input）；pointercancel/lostpointercapture 会补发 up，避免设备端手指卡在按下态。
 - 手机等普通设备误触发「相机接管失败」：客户端缺少 capabilities 时默认按普通设备处理（不启用 MRC/UXR）；ScreenView key 加入设备 serial（切设备彻底重建，清掉上一台 Rokid 设备的相机状态/错误提示与已接管状态）；相机接管提示与错误 note 只在 `uxr` 设备渲染。
 - SN 复制按钮：扩大点击区域（整段 SN 可点）并改为同步 `execCommand('copy')` 优先、`navigator.clipboard` 兜底，失败时图标变红并给出提示（修复嵌入式 webview / DSH 桌面端剪贴板 API 被拒时点击无反馈）。
 - MRC「设备已在推流、面板却连接不上」：轮询/自动起流按「窗口可见」放行、WS 订阅却又要求窗口聚焦，两套门槛不一致（可见但失焦的窗口把流开起来却连不上 WS）。现在统一为「可见且聚焦」：`docActive = docVisible && docFocused`，失焦走 90s 宽限、隐藏立即释放；暂停提示改为「窗口未激活或已隐藏，已暂停 MRC 播放」。
