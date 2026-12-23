@@ -6,6 +6,7 @@
 ## [Unreleased]
 
 ### Added
+- 多页面/多设备隔离：客户端每页在 `sessionStorage` 记住当前设备 serial 并给请求自动带 serial（`/remote/connect {remember:false}` 切设备不改全局配置、不停旧设备 hub）；`config.json` 新增 `displays: { [serial]: displayId }` 按设备存 Display 偏好，`preferredDisplayId` 兼容旧全局 displayId；`/remote/mrc` 与 `/remote/mrc/viewer*` 支持 `?serial=`，桥调用带 serial。同一设备多窗口仍共享 scrcpy/MRC 单例，不同设备各自独立。
 - DSH `rokid_remote` agent 工具（`lib/remote-tool.js` + `lib/index.js` 注册）：与 OpenCode 版同一套 action（`state / screenshot / tap / swipe / key / connect / refresh / display / scrcpy_status / scrcpy_stop / mrc_status / mrc_start / mrc_stop / bridge / bridge_connect / bridge_disconnect`），进程内复用已注册的 `/remote/*` 路由；截屏落盘临时目录返回路径。
 - 面板「显示」文字标签也做成可点击（与右侧下拉胶囊同一行为），并给按钮加 `type="button"`。
 

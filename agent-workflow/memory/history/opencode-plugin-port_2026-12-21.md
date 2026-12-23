@@ -47,3 +47,10 @@
 
 - OpenCode Desktop 窗口内面板的**视觉/内嵌渲染**未人工打开验证（GUI 单测与宿主加载状态已通过）；需人工在会话右侧打开「Rokid Remote」确认 WebCodecs 画面与内嵌窗口交互。
 - `~/.config/opencode/plugins/opencode-rokid-remote` 为本机软链，换机器/换目录需按 `opencode/README.md` 重装。
+
+12. **多页面/多设备隔离（2026-12-23）**：用户反馈不同页面切设备互相串台。根因：client 从不带 serial、server 到处 resolveSerial 读全局 config、/remote/connect 写全局 config、displayId 全局存；另有内存待办「/remote/connect 改全局配置 serial」。修法：
+    - client.js：模块级 PAGE_SERIAL（URL ?serial= > sessionStorage `rokid-remote:serial`），getJson/postJson 自动注入 serial（/remote/connect 除外），首次 /remote/state 把页面固定到默认设备；切换设备 `/remote/connect {serial, remember:false}`，成功后 setPageSerial；截图/iframe viewer 带 serial。
+    - lib/index.js：/remote/connect 支持 remember=false（不写 config、不停 previous hub；remember=true 也不再 stop 其它设备 hub，交给空闲回收）；/remote/display 写 config.displays[serial]（全局 displayId 仅默认设备）；/remote/mrc GET 与 viewer* 支持 ?serial=；viewer HTML 改写带 serial 后缀；bridge 调用 serial 透传。
+    - src/device.js：preferredDisplayId(config, serial) 优先 displays[serial]，全局 displayId 仅无 serial 或 conf.serial===serial。
+    - 测试 test/multi-device.test.js（4 例）+ 修 mrc-viewer 断言（改写含 ?serial=）；同一设备 scrcpy/MRC 仍按 serial hub 共享，不同设备完全独立。
+    - 用户还提到「记得开发过哪些是 rokid 或眼镜设备的配置信息，不同配置操控逻辑不同」：仓库内检索只找到「眼镜屏」几何判定（GLASSES_DISPLAY_SIZE 3840×1200 / EXTERNAL，控制立体左眼裁剪与坐标折算）与 config.json（serial/host/port/displayId/displays/bridge*/scrcpyTransport）；未发现按设备型号/类型区分操控逻辑的独立 profile 配置，待用户指认位置。

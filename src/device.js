@@ -289,6 +289,21 @@ export async function resolveDisplayId(serial, preferred) {
   return { displays, displayId: pickDisplayId(displays, preferred) }
 }
 
+/** 某个 serial 的 Display 偏好：优先 config.displays[serial]，其次全局 displayId（仅默认设备） */
+export function preferredDisplayId(config, serial) {
+  const conf = config && typeof config === 'object' ? config : {}
+  const map = conf.displays && typeof conf.displays === 'object' && !Array.isArray(conf.displays) ? conf.displays : null
+  if (serial && map && Object.prototype.hasOwnProperty.call(map, serial)) {
+    const value = Number(map[serial])
+    if (Number.isInteger(value) && value >= 0) return value
+  }
+  if (!serial) return Number.isInteger(conf.displayId) && conf.displayId >= 0 ? conf.displayId : undefined
+  if (!conf.serial || conf.serial === serial) {
+    return Number.isInteger(conf.displayId) && conf.displayId >= 0 ? conf.displayId : undefined
+  }
+  return undefined
+}
+
 /** 归一化坐标（0..1）转像素，越界钳制 */
 export function toPixels(point, size) {
   if (!size || !size.width || !size.height) throw new Error('size-required')
@@ -584,6 +599,6 @@ export async function deviceState(serial, options = {}) {
     size,
     displays,
     battery,
-    displayId: pickDisplayId(displays, config.displayId),
+    displayId: pickDisplayId(displays, preferredDisplayId(config, target)),
   }
 }

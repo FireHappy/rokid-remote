@@ -101,8 +101,9 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 | `ROKID_REMOTE_WEB_PORT` | 独立 Web 版端口（`standalone/server.js`） | `45731` |
 | `ROKID_REMOTE_WEB_HOST` | 独立 Web 版监听地址 | `127.0.0.1` |
 
-`~/.rokid-remote/config.json` 记录 `{ serial, host, port, displayId, bridgePort, bridgeRemotePort, scrcpyTransport }`：
-侧栏「连接」写入 host/port/serial；Display 下拉写入 displayId；`/remote/connect` 成功后才落盘。
+`~/.rokid-remote/config.json` 记录 `{ serial, host, port, displayId, displays, bridgePort, bridgeRemotePort, scrcpyTransport }`：
+侧栏「连接」写入 host/port/serial；Display 下拉按设备 serial 写入 `displays[serial]`（`displayId` 保留给默认设备）；`/remote/connect` 成功后才落盘。
+**多页面/多设备隔离**：每个页面在 `sessionStorage` 记住自己的当前设备 serial（`?serial=` 也可指定），请求自动带 serial；切换设备用 `POST /remote/connect {serial, remember:false}`，不改全局配置也不停其它设备 hub；同一设备的多窗口仍共享 scrcpy/MRC hub，不同设备各自独立（状态/Display/投屏/桥）。服务端 `/remote/mrc`、`/remote/mrc/viewer*` 等路由均支持 `?serial=` 指定设备。
 服务端每 5s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 5s → 10s 退避）；
 连续 3 次失败自动 `adb kill-server` + `start-server` 重建（30s 内最多一次），状态在 `/remote/state` 的 `adb` 字段。
 
