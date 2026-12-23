@@ -11,6 +11,7 @@
 // 注意：adb 可执行文件、配置路径都在调用时读环境变量，方便测试注入假 adb。
 
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { accessSync, constants as fsConstants } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -70,6 +71,31 @@ export async function adbServerRestart() {
 /** 配置文件路径（ROKID_REMOTE_CONFIG 供测试覆盖） */
 export function configPath() {
   return process.env.ROKID_REMOTE_CONFIG || join(homedir(), '.rokid-remote', 'config.json')
+}
+
+/**
+ * 设备流规范 key：同一台设备的 scrcpy/MRC 上游/租约只应有一条，按 IP（网络）或 SN（USB/本地）管理。
+ * - `192.168.3.102:5555` / `ip:192.168.3.102` → `ip:192.168.3.102`
+ * - `2604092650030121` / `sn:2604092650030121` → `sn:2604092650030121`
+ * 幂等：已带 `ip:`/`sn:` 前缀的规范 key 可直接再次传入。
+ */
+export function deviceStreamKey(serial) {
+  const text = String(serial || '').trim()
+  if (!text) return ''
+  if (/^ip:/i.test(text)) {
+    const raw = text.slice(3).trim()
+    if (!raw) return ''
+    const { ip } = parseSerial(raw)
+    const resolved = (ip || raw).trim().toLowerCase()
+    return resolved ? 'ip:' + resolved : ''
+  }
+  if (/^sn:/i.test(text)) {
+    const raw = text.slice(3).trim()
+    return raw ? 'sn:' + raw : ''
+  }
+  const { ip } = parseSerial(text)
+  if (ip) return 'ip:' + ip.toLowerCase()
+  return 'sn:' + text
 }
 
 /** 解析 `adb devices` / `adb devices -l` 输出：[{ serial, state, model? }] */
@@ -365,6 +391,79 @@ export function writeConfig(patch) {
   return task
 }
 
+// ── 会话级配置（Rokid Remote 配置跟随会话）─────────────────────────────
+// DSH 每个会话/页签可能有不同的设备、Display、来源与桥设置：
+//   - 全局 ~/.rokid-remote/config.json 保留为默认值（agent 工具、无会话客户端兼容）
+//   - 会话配置写 <配置目录>/sessions/<safe>-<hash>.json，读取时浅合并 + displays 深合并
+//   - 写入只落本会话文件，不改全局配置，也不影响其它会话
+
+export function normalizeSessionKey(value) {
+  return String(value || '')
+    .trim()
+    .replace(/[\r\n]/g, '')
+    .slice(0, 200)
+}
+
+function sessionConfigPath(sessionKey) {
+  const key = normalizeSessionKey(sessionKey)
+  if (!key) return ''
+  const hash = createHash('sha1').update(key).digest('hex').slice(0, 12)
+  const safe = key.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48) || 'session'
+  return join(dirname(configPath()), 'sessions', `${safe}-${hash}.json`)
+}
+
+async function readJsonFile(file) {
+  if (!file) return {}
+  try {
+    const raw = await readFile(file, 'utf8')
+    const conf = JSON.parse(raw)
+    return conf && typeof conf === 'object' && !Array.isArray(conf) ? conf : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 读会话有效配置：全局默认 + 会话覆盖（displays 按 serial 深合并） */
+export async function readConfigForSession(sessionKey) {
+  const base = await readConfig()
+  const key = normalizeSessionKey(sessionKey)
+  if (!key) return base
+  const session = await readJsonFile(sessionConfigPath(key))
+  const merged = { ...base, ...session }
+  const baseDisplays = base.displays && typeof base.displays === 'object' && !Array.isArray(base.displays) ? base.displays : {}
+  const sessionDisplays = session.displays && typeof session.displays === 'object' && !Array.isArray(session.displays) ? session.displays : {}
+  if (Object.keys(baseDisplays).length || Object.keys(sessionDisplays).length) {
+    merged.displays = { ...baseDisplays, ...sessionDisplays }
+  }
+  return merged
+}
+
+/** 写会话配置（不传 sessionKey 时退化为写全局配置，保持旧行为） */
+export function writeConfigForSession(sessionKey, patch) {
+  const key = normalizeSessionKey(sessionKey)
+  if (!key) return writeConfig(patch)
+  const task = configWriteChain.then(async () => {
+    const file = sessionConfigPath(key)
+    const current = await readJsonFile(file)
+    const nextPatch = patch || {}
+    const next = { ...current, ...nextPatch }
+    const currentDisplays = current.displays && typeof current.displays === 'object' && !Array.isArray(current.displays) ? current.displays : {}
+    const patchDisplays = nextPatch.displays && typeof nextPatch.displays === 'object' && !Array.isArray(nextPatch.displays) ? nextPatch.displays : null
+    if (patchDisplays) next.displays = { ...currentDisplays, ...patchDisplays }
+    try {
+      await mkdir(dirname(file), { recursive: true })
+      const tmp = `${file}.tmp-${process.pid}`
+      await writeFile(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8')
+      await rename(tmp, file)
+    } catch {
+      /* 配置写不进去不能影响设备主流程 */
+    }
+    return next
+  })
+  configWriteChain = task.catch(() => {})
+  return task
+}
+
 /** serial（host:port）→ { ip, port } */
 export function parseSerial(serial) {
   const text = String(serial || '')
@@ -373,12 +472,12 @@ export function parseSerial(serial) {
   return { ip: m[1], port: Number(m[2]) }
 }
 
-/** 解析目标设备 serial：env → 配置文件 serial → 配置 host:port → 第一台在线设备 */
-export async function resolveSerial() {
+/** 解析目标设备 serial：env → 配置（会话优先）serial → 配置 host:port → 第一台在线设备 */
+export async function resolveSerial(sessionKey) {
   const env = process.env.ROKID_REMOTE_SERIAL
   if (env) return env
 
-  const conf = await readConfig()
+  const conf = await readConfigForSession(sessionKey)
   if (typeof conf.serial === 'string' && conf.serial) return conf.serial
   if (conf.host && conf.port) return `${conf.host}:${conf.port}`
 

@@ -23,13 +23,22 @@ export class ScrcpyHub {
     // 同一设备最多 N 个客户端（页签）：多余的老连接会被踢掉，避免 N 份解码把 host/设备拖慢
     // 默认不限（0）：多窗口各自解码，收益是永不互踢；需要限流时显式传 maxClients 或 ROKID_REMOTE_MAX_CLIENTS
     this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 0
+    // 设备流规范 key：同设备不同 serial 写法（如 IP:port）合并到同一会话，避免重复上游
+    this.keyFor = typeof options.keyFor === 'function' ? options.keyFor : (serial) => serial
+  }
+
+  _key(serial) {
+    const raw = String(serial || '').trim()
+    return String(this.keyFor(raw) || raw)
   }
 
   _entry(serial) {
-    let entry = this.entries.get(serial)
+    const key = this._key(serial)
+    let entry = this.entries.get(key)
     if (!entry) {
       entry = {
-        serial,
+        serial: String(serial || '').trim(),
+        key,
         session: null,
         clients: new Set(),
         pending: null,
@@ -38,7 +47,7 @@ export class ScrcpyHub {
         frames: 0,
         displayStreak: 0,
       }
-      this.entries.set(serial, entry)
+      this.entries.set(key, entry)
     }
     return entry
   }
@@ -47,10 +56,10 @@ export class ScrcpyHub {
    * 动态解析目标 display：调用方（插件层）注入 resolveDisplayId 后生效。
    * 返回值可以是 id（数字），也可以是 { displayId, displays }，便于按屏幕尺寸决定裁剪。
    */
-  async _resolveDisplay(serial) {
+  async _resolveDisplay(serial, sessionKey) {
     if (typeof this.options.resolveDisplayId !== 'function') return undefined
     try {
-      return await this.options.resolveDisplayId(serial)
+      return await this.options.resolveDisplayId(serial, sessionKey)
     } catch (error) {
       this.log('[scrcpy] 解析 display 失败：' + (error instanceof Error ? error.message : String(error)))
       return undefined
@@ -92,8 +101,11 @@ export class ScrcpyHub {
    * ClassNotFoundException / abort（exit 134），表现就是反复重连。
    */
   ensure(serial, overrides = {}) {
-    const entry = this._entry(serial)
-    const run = () => this._ensureOnce(entry, serial, overrides)
+    const raw = String(serial || '').trim()
+    const entry = this._entry(raw)
+    // 会话未在跑时更新为本次最新 raw serial：首个别名失效/端口变化后，后续可达别名能接管
+    if (raw && (!entry.session || !entry.session.running)) entry.serial = raw
+    const run = () => this._ensureOnce(entry, entry.serial, overrides)
     const next = entry.chain ? entry.chain.then(run, run) : run()
     entry.chain = next.then(() => undefined, () => undefined)
     return next
@@ -105,7 +117,8 @@ export class ScrcpyHub {
     // 即使调用方显式给了 displayId，也要解析一次屏幕列表：裁剪参数（crop）靠屏幕尺寸决定。
     // 之前显式路径直接跳过解析 → _cropFor 拿到空列表 → 3840×1200 眼镜屏按全宽编码，
     // 像素翻倍、码率翻倍，编码/传输/解码每一环都更慢。
-    const resolved = await this._resolveDisplay(serial)
+    const sessionKey = overrides.sessionKey || entry.sessionKey || ''
+    const resolved = await this._resolveDisplay(serial, sessionKey)
     const resolvedId =
       resolved && typeof resolved === 'object' ? resolved.displayId : resolved
     if (resolved && typeof resolved === 'object' && Array.isArray(resolved.displays)) {
@@ -134,7 +147,7 @@ export class ScrcpyHub {
     let transport = this.options.transport || 'adb'
     if (typeof this.options.resolveTransport === 'function') {
       try {
-        transport = (await this.options.resolveTransport(serial)) || transport
+        transport = (await this.options.resolveTransport(serial, sessionKey)) || transport
       } catch {
         /* 读配置失败按默认走 */
       }
@@ -191,6 +204,8 @@ export class ScrcpyHub {
       return session
     } catch (error) {
       if (entry.session === session) entry.session = null
+      // 无客户端时清理失败 entry，避免过期别名残留阻塞同 key 后续请求
+      if (!entry.clients.size && this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
       throw error
     }
   }
@@ -220,7 +235,7 @@ export class ScrcpyHub {
         entry.displayStreak = 0
         continue
       }
-      const resolved = await this._resolveDisplay(entry.serial)
+      const resolved = await this._resolveDisplay(entry.serial, entry.sessionKey)
       // resolveDisplayId 允许返回 id，也允许返回 { displayId, displays }；
       // 统一取出 id 再比较，否则对象与数字永远不相等，会每 6s 重开一次会话。
       const wanted = resolved && typeof resolved === 'object' ? resolved.displayId : resolved
@@ -242,7 +257,7 @@ export class ScrcpyHub {
       entry.frames = 0
       await previous.stop().catch(() => {})
       try {
-        await this.ensure(entry.serial, { displayId: wantedId })
+        await this.ensure(entry.serial, { displayId: wantedId, ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}) })
       } catch (error) {
         this.log('[scrcpy] 切换 display 失败：' + (error instanceof Error ? error.message : String(error)))
       }
@@ -252,6 +267,7 @@ export class ScrcpyHub {
   /** 接入一个 WebSocket 客户端 */
   async addClient(serial, conn, overrides = {}) {
     const entry = this._entry(serial)
+    if (overrides && overrides.sessionKey) entry.sessionKey = overrides.sessionKey
     this._scheduleReconcile()
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer)
@@ -311,7 +327,10 @@ export class ScrcpyHub {
     entry.restartTimer = setTimeout(() => {
       entry.restartTimer = null
       if (this.disposed || !entry.clients.size) return
-      const overrides = Number.isInteger(displayId) && displayId >= 0 ? { displayId } : {}
+      const overrides = {
+        ...(Number.isInteger(displayId) && displayId >= 0 ? { displayId } : {}),
+        ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}),
+      }
       this.ensure(entry.serial, overrides)
         .then(() => {
           entry.restartFails = 0
@@ -325,7 +344,8 @@ export class ScrcpyHub {
   }
 
   removeClient(serial, conn) {
-    const entry = this.entries.get(serial)
+    const key = this._key(serial)
+    const entry = this.entries.get(key)
     if (!entry) return
     entry.clients.delete(conn)
     if (entry.clients.size) return
@@ -336,14 +356,14 @@ export class ScrcpyHub {
       const session = entry.session
       entry.session = null
       if (session) session.stop().catch(() => {})
-      if (this.entries.get(serial) === entry && !entry.clients.size && !entry.session) this.entries.delete(serial)
+      if (this.entries.get(key) === entry && !entry.clients.size && !entry.session) this.entries.delete(key)
     }, IDLE_STOP_MS)
     entry.idleTimer.unref && entry.idleTimer.unref()
   }
 
   /** 处理客户端上行控制消息 */
   handleClientMessage(serial, raw) {
-    const entry = this.entries.get(serial)
+    const entry = this.entries.get(this._key(serial))
     const session = entry && entry.session
     if (!session || !session.running) return { ok: false, error: 'scrcpy-not-running' }
     let message
@@ -371,7 +391,8 @@ export class ScrcpyHub {
 
   async stop(serial) {
     if (serial) {
-      const entry = this.entries.get(serial)
+      const key = this._key(serial)
+      const entry = this.entries.get(key)
       if (!entry) return true
       if (entry.restartTimer) {
         clearTimeout(entry.restartTimer)
@@ -391,7 +412,7 @@ export class ScrcpyHub {
       }
       entry.clients.clear()
       if (session) await session.stop().catch(() => {})
-      this.entries.delete(entry.serial)
+      this.entries.delete(key)
       return true
     }
     // 不带 serial：逐个停，但 hub 保持可用（dispose 会把 disposed 置 true，
@@ -405,7 +426,7 @@ export class ScrcpyHub {
    * 没有会话或没有客户端订阅时返回 false（没有可刷新的东西）。
    */
   async reset(serial) {
-    const entry = this.entries.get(serial)
+    const entry = this.entries.get(this._key(serial))
     if (!entry || !entry.clients.size) return false
     const previous = entry.session
     if (!previous) return false
@@ -417,7 +438,7 @@ export class ScrcpyHub {
     for (const conn of entry.clients) conn.needsParams = true
     await previous.stop({ silent: true }).catch(() => {})
     try {
-      await this.ensure(serial, { displayId: previous.displayId })
+      await this.ensure(entry.serial, { displayId: previous.displayId, ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}) })
     } catch (error) {
       this.log('[scrcpy] 刷新重启会话失败：' + (error instanceof Error ? error.message : String(error)))
       this._scheduleRestart(entry, previous.displayId)

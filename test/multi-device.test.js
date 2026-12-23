@@ -29,16 +29,21 @@ let routes
 let disposers
 let originalFetch
 
-function request(method, routePath, body) {
+function request(method, routePath, body, extraHeaders) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+    const headers = { ...(extraHeaders || {}) }
+    if (payload) {
+      headers['content-type'] = 'application/json'
+      headers['content-length'] = payload.length
+    }
     const req = http.request(
       {
         port,
         host: '127.0.0.1',
         method,
         path: routePath,
-        headers: payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {},
+        headers,
       },
       (res) => {
         let raw = ''
@@ -204,4 +209,38 @@ test('/remote/mrc 支持 ?serial= 指定设备，不串台到默认设备', asyn
     globalThis.fetch = originalFetch
     originalFetch = null
   }
+})
+
+test('会话配置隔离：配置跟随会话（remember 写会话、默认设备/Display 按会话不同）', async () => {
+  // 先把全局 DEVICE_B Display 设为 2，便于区分会话 B 的 0
+  const setGlobalDisp = await request('POST', '/remote/display', { displayId: 2, serial: DEVICE_B })
+  assert.equal(setGlobalDisp.status, 200)
+  const globalBefore = JSON.parse(readFileSync(configFile, 'utf8'))
+  assert.equal(globalBefore.displays[DEVICE_B], 2)
+  const headerA = { 'x-rokid-session': 'sess-A' }
+  const headerB = { 'x-rokid-session': 'sess-B' }
+
+  // 会话 A 用 remember 连接 DEVICE_B：只写会话配置，不改全局默认
+  const conn = await request('POST', '/remote/connect', { serial: DEVICE_B }, headerA)
+  assert.equal(conn.status, 200)
+  assert.equal(conn.json.ok, true)
+  const globalAfter = JSON.parse(readFileSync(configFile, 'utf8'))
+  assert.equal(globalAfter.serial, globalBefore.serial, '会话 remember 不应改全局 serial')
+  assert.equal(globalAfter.host, globalBefore.host)
+
+  // A 无 serial 时解析到会话设备；无会话仍走全局默认
+  const stateA = await request('GET', '/remote/state', undefined, headerA)
+  assert.equal(stateA.json.device.serial, DEVICE_B)
+  const stateGlobal = await request('GET', '/remote/state')
+  assert.equal(stateGlobal.json.device.serial, globalBefore.serial)
+
+  // Display 偏好按会话隔离：B 设置 DEVICE_B displayId=0，A 仍走默认（不是 0）
+  const dispB = await request('POST', '/remote/display', { displayId: 0, serial: DEVICE_B }, headerB)
+  assert.equal(dispB.status, 200)
+  const globalDisplay = JSON.parse(readFileSync(configFile, 'utf8'))
+  assert.equal(globalDisplay.displays?.[DEVICE_B] ?? null, globalBefore.displays?.[DEVICE_B] ?? null, '会话 Display 不应写全局配置')
+  const stateB = await request('GET', `/remote/state?serial=${encodeURIComponent(DEVICE_B)}`, undefined, headerB)
+  assert.equal(stateB.json.device.displayId, 0)
+  const stateAOther = await request('GET', `/remote/state?serial=${encodeURIComponent(DEVICE_B)}`, undefined, { 'x-rokid-session': 'sess-C' })
+  assert.equal(stateAOther.json.device.displayId, 2, '其它会话不受 B 的 Display 偏好影响，继续用全局默认 2')
 })

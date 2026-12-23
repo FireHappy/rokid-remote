@@ -13,7 +13,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import { mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { configPath, parseSerial } from '../device.js'
+import { configPath, deviceStreamKey, parseSerial } from '../device.js'
 import { upgradeToWebSocket } from '../ws.js'
 import { MrcHub } from './hub.js'
 import { MrcLease } from './lease.js'
@@ -180,7 +180,8 @@ export async function createMrcService(options = {}) {
   const resolveBase =
     options.resolveBase ??
     ((serial) => {
-      const ip = parseSerial(serial).ip
+      const text = String(serial || '').trim()
+      const ip = /^ip:/i.test(text) ? text.slice(3) : parseSerial(text).ip
       return ip ? `http://${ip}:${mrcPort}` : null
     })
 
@@ -256,14 +257,14 @@ export async function createMrcService(options = {}) {
     }
     if (pathname === '/__rokid-mrc/stop' && req.method === 'POST') {
       const body = await readJsonBody(req)
-      const serial = body.serial ? String(body.serial) : ''
+      const serial = deviceStreamKey(body.serial ? String(body.serial) : '')
       if (!serial) return sendJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'serial 必填' } })
       await hub.stop(serial, body.reason ? String(body.reason) : 'user-stop').catch(() => {})
       return sendJson(res, 200, { ok: true, serial })
     }
     if (pathname === '/__rokid-mrc/refresh' && req.method === 'POST') {
       const body = await readJsonBody(req)
-      const serial = body.serial ? String(body.serial) : ''
+      const serial = deviceStreamKey(body.serial ? String(body.serial) : '')
       if (serial) hub.requestKeyframe(serial)
       return sendJson(res, 200, { ok: true, serial })
     }
@@ -296,8 +297,9 @@ export async function createMrcService(options = {}) {
       socket.destroy()
       return
     }
-    const serial = url.searchParams.get('serial') || ''
-    if (!serial) {
+    const rawSerial = url.searchParams.get('serial') || ''
+    const serial = deviceStreamKey(rawSerial)
+    if (!rawSerial || !serial) {
       const conn = upgradeToWebSocket(req, socket, head, {})
       if (conn) {
         conn.text(JSON.stringify({ type: 'error', message: 'serial 必填' }))

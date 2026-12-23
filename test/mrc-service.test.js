@@ -134,6 +134,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
   await service.listen()
   const wsBase = service.url.replace(/^http/, 'ws')
   const serial = '192.0.2.10:5555'
+  const streamKey = 'ip:192.0.2.10'
   const streamUrl = (q) => `${wsBase}/remote/mrc/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&${q}`
   const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
   let a = null
@@ -154,7 +155,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
     let state = service.state()
     assert.equal(state.entries.length, 1)
     assert.equal(state.entries[0].active.ownerId, 'DSH:111:a')
-    assert.equal(lease.read(serial).owner.id, 'DSH:111:a')
+    assert.equal(lease.read(streamKey).owner.id, 'DSH:111:a')
     upstreams[0].emit('config', { codec: 'avc1.64001F' })
     upstreams[0].emit('frame', { key: true, unit: KEY(1) })
     await waitFor(() => a.frames.length === 1)
@@ -168,7 +169,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
       streamUrl('focused=1&interactAt=200&since=200&clientId=b&app=OpenCode&participant=OpenCode:222&pid=222'),
     )
     await b.open
-    await waitFor(() => lease.read(serial)?.owner.id === 'OpenCode:222:b')
+    await waitFor(() => lease.read(streamKey)?.owner.id === 'OpenCode:222:b')
     assert.equal(upstreams.length, 1, '跨宿主抢占不重建上游')
     await waitFor(() => a.texts.some((m) => m && m.type === 'state' && m.state === 'standby'))
     assert.equal(a.closed, false, '被抢占窗口保持 WS 连接')
@@ -184,14 +185,14 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
     // B 失焦：租约保留、连接不断、继续收帧
     b.send({ type: 'presence', visible: true, focused: false })
     await sleep(20)
-    assert.equal(lease.read(serial).owner.id, 'OpenCode:222:b')
+    assert.equal(lease.read(streamKey).owner.id, 'OpenCode:222:b')
     upstreams[0].emit('frame', { key: true, unit: KEY(3) })
     await waitFor(() => b.frames.length === 2)
     assert.equal(a.frames.length, 1)
 
     // A 重新聚焦（更新交互时间）→ 反抢
     a.send({ type: 'presence', visible: true, focused: true, interactAt: 300 })
-    await waitFor(() => lease.read(serial)?.owner.id === 'DSH:111:a')
+    await waitFor(() => lease.read(streamKey)?.owner.id === 'DSH:111:a')
     await waitFor(() => b.texts.some((m) => m && m.type === 'state' && m.state === 'standby'))
     assert.equal(b.closed, false)
     upstreams[0].emit('frame', { key: true, unit: KEY(4) })
@@ -200,7 +201,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
     // A 隐藏：释放租约并断开；B 接手 active，上游复用
     a.send({ type: 'presence', visible: false })
     a.close(1000, 'hidden')
-    await waitFor(() => lease.read(serial)?.owner.id === 'OpenCode:222:b')
+    await waitFor(() => lease.read(streamKey)?.owner.id === 'OpenCode:222:b')
     await waitFor(() => b.texts.filter((m) => m && m.type === 'state' && m.state === 'active').length >= 2)
     assert.equal(upstreams.length, 1)
     await waitFor(() => service.state().entries[0].clients === 1)
@@ -208,7 +209,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
 
     // 最后一个窗口离开 → 释放租约，宽限期后停上游
     b.close(1000, 'released')
-    await waitFor(() => lease.read(serial) === null)
+    await waitFor(() => lease.read(streamKey) === null)
     await waitFor(() => service.state().entries.length === 0)
     assert.equal(upstreams[0].stopped, true)
   } finally {
@@ -218,6 +219,59 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
     try {
       b?.ws?.close()
     } catch {}
+    await service.close()
+    rmSync(runtimeDir, { recursive: true, force: true })
+  }
+})
+
+test('service: 同一设备用不同 serial 写法（同 IP 不同端口）共享唯一流/租约，不同设备各自独立', async () => {
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-mrc-samekey-'))
+  const upstreams = []
+  const service = await createMrcService({
+    port: 0,
+    runtimeDir,
+    log: () => {},
+    leaseCheckMs: 25,
+    graceMs: 80,
+    resolveBase: () => 'http://192.0.2.1:18080',
+    createUpstream: () => {
+      const upstream = new FakeUpstream()
+      upstreams.push(upstream)
+      return upstream
+    },
+  })
+  await service.listen()
+  const base = service.url.replace(/^http/, 'ws')
+  const urlFor = (serial, q) =>
+    `${base}/remote/mrc/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&${q}`
+  const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+  const clients = []
+  try {
+    const a = connectWs(urlFor('192.0.2.30:5555', 'focused=1&interactAt=100&clientId=a&app=DSH&participant=DSH:1'))
+    clients.push(a)
+    await a.open
+    await waitFor(() => upstreams.length === 1)
+    const b = connectWs(urlFor('192.0.2.30:6666', 'focused=0&interactAt=0&clientId=b&app=OpenCode&participant=OpenCode:2'))
+    clients.push(b)
+    await b.open
+    await waitFor(() => service.state().entries[0]?.clients === 2)
+    assert.equal(upstreams.length, 1, '同一 IP 的不同 serial 只建一路 MRC 上游')
+    assert.equal(service.state().entries.length, 1)
+    assert.equal(lease.read('ip:192.0.2.30').owner.id, 'DSH:1:a')
+
+    // 另一台设备（不同 IP）独立 entry/上游
+    const c = connectWs(urlFor('192.0.2.31:5555', 'focused=1&interactAt=100&clientId=c&app=DSH&participant=DSH:1'))
+    clients.push(c)
+    await c.open
+    await waitFor(() => upstreams.length === 2)
+    assert.equal(service.state().entries.length, 2)
+    assert.equal(lease.read('ip:192.0.2.31').owner.id, 'DSH:1:c')
+  } finally {
+    for (const client of clients) {
+      try {
+        client.ws.close()
+      } catch {}
+    }
     await service.close()
     rmSync(runtimeDir, { recursive: true, force: true })
   }
@@ -246,7 +300,7 @@ test('service: HTTP refresh 请求 PLI，stop 广播 closed 并释放租约/上�
   try {
     await z.open
     await waitFor(() => upstreams.length === 1)
-    assert.equal(lease.read(serial).owner.id, 'DSH:9:z')
+    assert.equal(lease.read('ip:192.0.2.20').owner.id, 'DSH:9:z')
 
     // 无 token：控制端点 401、WS 升级被拒绝
     const unauthState = await fetch(service.url + '/__rokid-mrc/state')
@@ -293,7 +347,7 @@ test('service: HTTP refresh 请求 PLI，stop 广播 closed 并释放租约/上�
     assert.equal(stop.status, 200)
     await waitFor(() => z.texts.some((m) => m && m.type === 'state' && m.state === 'closed' && m.reason === 'user-stop'))
     await waitFor(() => service.state().entries.length === 0)
-    assert.equal(lease.read(serial), null)
+    assert.equal(lease.read('ip:192.0.2.20'), null)
     assert.equal(upstreams[0].stopped, true)
     await waitFor(() => z.closed)
   } finally {
@@ -556,7 +610,7 @@ test('宿主代理: /remote/mrc/stream 转发到独立服务并透传 presence/h
     await panel.open
     await waitFor(() => upstreams.length === 1)
     const entry = service.state().entries[0]
-    assert.equal(entry.serial, '127.0.0.1:5555')
+    assert.equal(entry.serial, 'ip:127.0.0.1', '服务按 IP 规范 key 管理同一设备流')
     assert.equal(entry.active.ownerId, 'ProxyHost:' + process.pid + ':panel1')
     assert.equal(entry.active.presence.app, 'ProxyHost')
     assert.equal(entry.active.presence.clientId, 'panel1')
@@ -571,7 +625,7 @@ test('宿主代理: /remote/mrc/stream 转发到独立服务并透传 presence/h
     await waitFor(() => service.state().entries.length === 0)
     assert.equal(upstreams[0].stopped, true)
     const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
-    assert.equal(lease.read('127.0.0.1:5555'), null)
+    assert.equal(lease.read('ip:127.0.0.1'), null)
   } finally {
     try {
       panel?.ws?.close()

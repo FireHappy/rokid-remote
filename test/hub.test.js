@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { ScrcpyHub } from '../src/scrcpy/hub.js'
+import { deviceStreamKey } from '../src/device.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fakeAdbScript = path.join(here, 'fixtures', 'fake-adb.mjs')
@@ -452,6 +453,55 @@ test('ScrcpyHub：已有客户端在流中途的关键帧也补 SPS/PPS（解码
     }
   } finally {
     await hub.stop()
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
+})
+
+test('ScrcpyHub：规范 key 下首个失效别名失败清 entry，后续有效别名接管，别名 stop 可命中', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-hub-alias-'))
+  const fakeAdb = path.join(dir, 'adb')
+  // 192.0.2.30:5555 模拟过期别名：adb 立即失败；同 key 的其它端口走正常假 adb
+  writeFileSync(
+    fakeAdb,
+    `#!/bin/sh
+if [ "$1" = "-s" ] && [ "$2" = "192.0.2.30:5555" ]; then
+  echo "error: device offline" >&2
+  exit 1
+fi
+exec "${process.execPath}" "${fakeAdbScript}" "$@"
+`,
+  )
+  chmodSync(fakeAdb, 0o755)
+  const env = {
+    FAKE_ADB_STATE: path.join(dir, 'state.json'),
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: path.join(dir, 'control.log'),
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  const hub = new ScrcpyHub({
+    adbBin: fakeAdb,
+    serverJar,
+    keyFor: (serial) => deviceStreamKey(serial),
+    reconcileMs: 60_000,
+  })
+  try {
+    const bad = fakeConn()
+    await assert.rejects(() => hub.addClient('192.0.2.30:5555', bad), '过期别名应启动失败')
+    assert.equal(hub.entries.size, 0, '启动失败且无客户端时清理 entry，避免毒化规范 key')
+
+    const good = fakeConn()
+    await hub.addClient('192.0.2.30:6666', good, { displayId: 0 })
+    const entry = hub.entries.get('ip:192.0.2.30')
+    assert.ok(entry)
+    assert.equal(entry.serial, '192.0.2.30:6666', '有效别名更新 entry.serial')
+    await waitFor(() => good.frames.length >= 1, 6000, '有效别名收到帧')
+
+    // 用同 key 的另一个别名 stop 应能命中并关闭客户端
+    await hub.stop('192.0.2.30:9999')
+    assert.equal(hub.entries.has('ip:192.0.2.30'), false)
+    assert.equal(good.closed, true)
+  } finally {
+    await hub.dispose().catch(() => {})
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
