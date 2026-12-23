@@ -156,3 +156,21 @@ test('客户端「显示」来源：MRC 设备默认 mrc:gray，显式选择按�
   assert.ok(localStore.has('rokid-remote:sources:sess-A'))
   assert.equal(exports.sourcesStorageKey('sess-A'), 'rokid-remote:sources:sess-A')
 })
+
+test('客户端「显示」来源：保存 scrcpy 后立刻解析到 scrcpy，不会被挂载时的旧 MRC 快照改回', () => {
+  const { exports, localStore } = loadClient({ search: '?panel=tab-src-stale' })
+  const key = 'rokid-remote:source:tab-src-stale'
+  // 挂载时这个会话有旧的按设备来源（mrc:gray）
+  exports.saveDeviceSource('tab-src-stale', 'dev-1', 'mrc:gray')
+  assert.equal(exports.resolveDeviceSource('tab-src-stale', 'dev-1', true, key), 'mrc:gray')
+  // 用户点了 SCRCPY · Display 2：changeSource 的第一步就是写 deviceSources + legacy key
+  exports.saveDeviceSource('tab-src-stale', 'dev-1', 'scrcpy:2')
+  localStore.set(key, 'scrcpy:2')
+  assert.equal(exports.resolveDeviceSource('tab-src-stale', 'dev-1', true, key), 'scrcpy:2', '必须现读最新存储')
+  // 另一台设备仍按自己的能力取默认（不能串到 dev-1 的 scrcpy）
+  assert.equal(exports.resolveDeviceSource('tab-src-stale', 'dev-2', true, key), 'mrc:gray')
+  assert.equal(exports.resolveDeviceSource('tab-src-stale', 'dev-2', false, key), 'scrcpy')
+  assert.deepEqual(Object.assign({}, exports.readDeviceSources('tab-src-stale')), {
+    'dev-1': 'scrcpy:2',
+  })
+})
