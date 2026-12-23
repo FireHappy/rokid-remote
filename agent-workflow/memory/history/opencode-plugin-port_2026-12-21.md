@@ -54,3 +54,5 @@
     - src/device.js：preferredDisplayId(config, serial) 优先 displays[serial]，全局 displayId 仅无 serial 或 conf.serial===serial。
     - 测试 test/multi-device.test.js（4 例）+ 修 mrc-viewer 断言（改写含 ?serial=）；同一设备 scrcpy/MRC 仍按 serial hub 共享，不同设备完全独立。
     - 用户还提到「记得开发过哪些是 rokid 或眼镜设备的配置信息，不同配置操控逻辑不同」：仓库内检索只找到「眼镜屏」几何判定（GLASSES_DISPLAY_SIZE 3840×1200 / EXTERNAL，控制立体左眼裁剪与坐标折算）与 config.json（serial/host/port/displayId/displays/bridge*/scrcpyTransport）；未发现按设备型号/类型区分操控逻辑的独立 profile 配置，待用户指认位置。
+
+13. **多面板仍串台的真正根因（2026-12-23 二次修复）**：上一版把当前 serial 放模块级 `PAGE_SERIAL`，DSH 是单页应用，同一页面挂多个面板/会话侧栏时共享同一个模块实例 → 一个面板 `setPageSerial` 改掉所有面板的变量，所以切设备仍一起切。改为每组件 `serialRef` + `setDeviceSerial` state + `applyPageSerial`（只写本组件 ref/state + sessionStorage 缓存）；所有 `getJson(url, serial)` / `postJson(url, body, serial)` 显式传本组件 serial，`ScreenView` 用自身 `serial` prop。另：运行中的宿主仍是旧 lib/index.js（验证 `GET /remote/mrc?serial=192.168.3.216:5555` 返回 station3），DSH 需重启 App、OpenCode 需重启 service/Desktop 才会加载按 serial 隔离的服务端路由；纯客户端热更不够。
