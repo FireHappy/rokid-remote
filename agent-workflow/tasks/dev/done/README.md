@@ -34,3 +34,4 @@
 | DEV-035 | P1 | Rokid Remote 配置跟随会话（每会话独立设备/Display/来源/桥配置） | - |
 | DEV-036 | P1 | OpenCode 面板会话隔离：内嵌页 URL 携带 OpenCode 会话 ID | - |
 | DEV-037 | P1 | 发版 v1.6.0（多页签会话隔离 + MRC 多窗口仲裁/独立服务 + OpenCode 移植） | 2026-12-23 |
+| DEV-038 | P1 | Rokid 设备默认 MRC + 「显示」来源选择按设备缓存 | 2026-12-23 |
