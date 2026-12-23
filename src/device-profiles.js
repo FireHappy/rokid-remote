@@ -9,7 +9,7 @@ export const ROKID_DEVICE_PROFILES = Object.freeze([
     id: 'station3',
     name: 'Rokid Station 3',
     models: ['RG-station3', 'RG_station3'],
-    names: ['station3'],
+    names: ['station3', 'rg-station3', 'rg_station3'],
     capabilities: { mrc: true, uxr: true },
   },
 ])

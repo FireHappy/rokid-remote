@@ -74,6 +74,7 @@ test('设备配置表：Station3 具备 MRC + UXR 能力', () => {
     { model: 'RG-station3', name: 'station3' },
     { model: 'RG_station3', name: '' },
     { model: '', name: 'Station3' },
+    { model: '', name: 'RG-station3' },
   ]) {
     assert.equal(matchDeviceProfile(info)?.id, 'station3')
     const caps = deviceCapabilities(info)
