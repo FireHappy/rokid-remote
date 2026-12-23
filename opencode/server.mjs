@@ -15,6 +15,10 @@ import { RPC_ID, RokidRpc } from './rpc.mjs'
 
 export const id = 'rokid-remote'
 
+// 跨宿主 MRC 抢占式租约的 owner 归属：OpenCode 面板与 DSH 面板用 app 名区分。
+// 在 ensureHost/setup 之前落环境，独立服务进程继承同一个 ROKID_REMOTE_APP。
+process.env.ROKID_REMOTE_APP ||= 'OpenCode'
+
 export default {
   id,
   async setup(ctx) {

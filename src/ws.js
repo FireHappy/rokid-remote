@@ -87,20 +87,38 @@ export function decodeFrames(buf) {
  */
 export function upgradeToWebSocket(req, socket, head, handlers = {}) {
   const key = req.headers['sec-websocket-key']
-  if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
-    socket.destroy()
+  if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || socket.destroyed || socket.writable === false) {
+    try {
+      socket.destroy()
+    } catch {
+      /* ignore */
+    }
     return null
   }
 
   socket.setNoDelay(true)
-  socket.write(
-    'HTTP/1.1 101 Switching Protocols\r\n' +
-      'Upgrade: websocket\r\n' +
-      'Connection: Upgrade\r\n' +
-      'Sec-WebSocket-Accept: ' +
-      acceptKey(key) +
-      '\r\n\r\n',
-  )
+  // 握手写入可能遇到对端在等待期间已断开（如宿主 await ensureMrcService 后）：不能把异步 error 变成未捕获异常
+  const earlyError = () => {}
+  socket.on('error', earlyError)
+  try {
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Accept: ' +
+        acceptKey(key) +
+        '\r\n\r\n',
+    )
+  } catch {
+    socket.off('error', earlyError)
+    try {
+      socket.destroy()
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  socket.off('error', earlyError)
 
   let closed = false
   let buffered = head && head.length ? Buffer.from(head) : Buffer.alloc(0)
@@ -117,7 +135,11 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
       // 慢客户端丢帧，而不是把整个宿主的 socket 缓冲撑爆
       if (socket.writableLength > 8 * 1024 * 1024) return false
       const isText = typeof data === 'string'
-      return socket.write(encodeFrame(isText ? OP_TEXT : OP_BINARY, data))
+      try {
+        return socket.write(encodeFrame(isText ? OP_TEXT : OP_BINARY, data))
+      } catch {
+        return false
+      }
     },
     text(value) {
       return conn.send(String(value))

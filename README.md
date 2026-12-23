@@ -26,7 +26,7 @@
 | 设备层 | `src/device.js` | adb 封装（设备发现、详情、Display、配置持久化、截屏、坐标换算、输入注入、connect 输出校验） |
 | scrcpy | `src/scrcpy/` | scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、AU 组装、触摸注入、display_id 选择、直连传输 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
-| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（多窗口 presence 仲裁：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连） |
+| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（presence 仲裁 + 可选抢占租约：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连）、`service.js` / `service-client.js` / `lease.js`（独立 MRC 服务、宿主流代理与占有率租约） |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包；HTTP 流与 MRC 流/控制共用 |
 | 控制通道 | `src/bridge.js` + `src/ws.js` | 桥协议校验、`adb forward` 通道、探活/状态；错误区分 `bridge-no-listener / bridge-timeout / bridge-unreachable` |
 | 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
@@ -98,6 +98,13 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 | `ROKID_REMOTE_MRC_PORT` | 设备端 MRC HTTP/WebRTC 端口 | `18080` |
 | `ROKID_REMOTE_MRC_GRACE_MS` | MRC 最后一窗离开后的上游宽限期 | `90000` |
 | `ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS` | MRC 观看中周期性 PLI 间隔（0=关闭） | `5000` |
+| `ROKID_REMOTE_MRC_SERVICE` | 设为 `0` 关闭独立 MRC 服务与抢占租约，回退进程内 `MrcHub` | 开启 |
+| `ROKID_REMOTE_MRC_SERVICE_PORT` | 独立 MRC 服务端口（`standalone/mrc-service.js`） | `45739` |
+| `ROKID_REMOTE_MRC_SERVICE_HOST` | 独立 MRC 服务监听地址（非回环会打印安全警告） | `127.0.0.1` |
+| `ROKID_REMOTE_MRC_SERVICE_URL` | 显式指定 MRC 服务地址（不做按需拉起；不可用时 fail-open 回退内嵌） | 空 |
+| `ROKID_REMOTE_MRC_SERVICE_TOKEN` | 配合 `ROKID_REMOTE_MRC_SERVICE_URL` 指定服务鉴权 token | 空 |
+| `ROKID_REMOTE_MRC_LEASE_TTL_MS` | 抢占式租约 TTL（ms） | `5000` |
+| `ROKID_REMOTE_APP` | 租约 owner 的应用标识（OpenCode 插件自动设为 `OpenCode`，DSH 默认取 `.app` 包名） | 自动推断 |
 | `ROKID_REMOTE_WEB_PORT` | 独立 Web 版端口（`standalone/server.js`） | `45731` |
 | `ROKID_REMOTE_WEB_HOST` | 独立 Web 版监听地址 | `127.0.0.1` |
 
@@ -140,7 +147,7 @@ node standalone/server.js
 
 - 端口/宿主可用 `ROKID_REMOTE_WEB_PORT`、`ROKID_REMOTE_WEB_HOST` 覆盖。
 - 浏览器必须能连到本机服务；截图/录屏走浏览器 Canvas，scrcpy 画面走 WebCodecs，MRC 画面走本机宿主转发。
-- MRC 由宿主进程作为设备侧唯一 viewer（设备端单 viewer）：独立 Web 版与 DSH 面板是两个宿主进程，不要同时对同一设备拉 MRC。
+- MRC 取流由独立服务进程 `standalone/mrc-service.js` 统一持有设备侧唯一 viewer，独立 Web 版 / DSH / OpenCode 面板经宿主代理共享同一路流并由抢占式租约仲裁（聚焦窗口抢占、其它窗口 standby）；宿主也可用 `ROKID_REMOTE_MRC_SERVICE=0` 回退旧单进程模式（此时不要多宿主同时拉同一台设备 MRC）。
 
 ## OpenCode 插件（`opencode/`）
 
@@ -182,8 +189,8 @@ node standalone/server.js
 侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项（选项带分辨率 `MRC · Rgb · 1920×1200`），用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
 
 - 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）；`/remote/mrc/start` 幂等（设备已在同策略推流时复用，不再广播重启）并按 serial 串行化，成功后停掉同设备 scrcpy 会话。
-- 画面（v1.3.0+ 默认）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 下发给唯一 active 窗口，WebCodecs 解码到 canvas；设备端 MRC 自己编码/合层，不经过 scrcpy 的虚拟屏采集。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`）。
-- 激活窗口仲裁：可见窗口保持 WS 并上报 presence（`visible / focused / since / interactAt`），宿主 `MrcHub` 为每个设备选唯一 active——有焦点者优先（同窗口多面板按最近交互），都没有焦点时按挂载先后（先来后到）；只向 active 发帧，其它可见窗口 `standby` 保持连接。可见窗口失焦**不会断开**，只有更高优先级窗口请求流时才让出（补发 config + 关键帧/PLI，不重建上游）；隐藏立即断开并在另有可见 standby 时直接接手，无可见客户端才释放上游。
+- 独立服务（v1.5.3+）：本机 MRC 取流改为独立服务进程 `standalone/mrc-service.js`（核心 `src/mrc/service.js`）持有唯一 `MrcHub` + WebRTC 上游，每个设备只建一路 viewer；DSH / OpenCode / standalone 面板的 `/remote/mrc/stream` 经宿主透明代理到该服务（携带 `app / participant / clientId`），跨宿主共享同一路 H.264，不再互相 takeover。服务监听后写 `<配置目录>/mrc-service.json`（默认端口 45739），宿主首次需要流时按需 detached 拉起并做健康检查；服务不可用时 fail-open 回退进程内 `MrcHub`（`ROKID_REMOTE_MRC_SERVICE=0` 强制旧单进程模式）。最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`）。
+- 抢占式租约与激活仲裁：按设备 serial 在 `<配置目录>/mrc-leases/` 维护抢占式租约（`owner / app / pid / clientId / TTL`，owner 心跳续租）。可见且聚焦的页面立即覆盖租约抢流；可见窗口失焦**不断开、不主动让出**，租约保留；只有另一个 focused 页面（同窗口多面板按最近交互 `interactAt`，跨宿主由 `ROKID_REMOTE_APP` 标识应用）请求流时才抢占，旧 active 变 `standby` 但保持 WS（补发 config + 关键帧/PLI，不重建上游）；隐藏/断开释放租约并由下一可见页面立即接手；外部租约占着设备流时本地 Hub 停上游、全部本地窗口 standby，租约释放/过期后自动接手。
 - 稳定性：上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅可见窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；解码队列超 8 帧先丢 delta 并请求新 IDR。
 - 停流：点「停止投屏」或切回 scrcpy 时发 `--ez start false`，同时拆掉本地 hub 上游并落「用户停止」闩锁——窗口轮询 / 回前台 / 多窗口自动起流都不会再把流拉起（`/remote/mrc` 的 `userStopped` 可见），只有点「开始投屏」（`manual:true`）恢复；`/remote/mrc` 里可看到 `state/width/height/strategy`。启动/关闭过程中按钮显示「启动中…/关闭中…」且不可交互，状态条以设备真实状态为准（`空闲` 即停止完成）。
 - 多窗口策略：以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威；轮询发现真实策略与自己的选择不一致就切换并提示「已同步」。
@@ -264,4 +271,4 @@ v1.5.2：scrcpy 与 MRC 双源投屏（MRC 本地解码 + 多窗口共享）、�
 - 无键盘注入；测试模式 UI 未做。
 - 眼镜屏截图受 `FLAG_SECURE` 影响可能全黑，请以投屏流为准。
 - 设备端需安装含 `RokidRemote` 模块的 SDK 构建（47654 才会监听）。
-- MRC 依赖设备端 MRC Server 1.5.x（含 `CAST_CONTROL` 与 `/video`）；独立 Web 版与 DSH 面板不要同时拉同一台设备 MRC。
+- MRC 依赖设备端 MRC Server 1.5.x（含 `CAST_CONTROL` 与 `/video`）；本机多宿主由独立服务 + 抢占式租约统一协调，跨机器（两台电脑连同一台设备）仍不支持。

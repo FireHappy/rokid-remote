@@ -106,8 +106,9 @@ curl http://127.0.0.1:45731/remote/command/state
 ## 注意事项
 
 - 同一台机器上可能有多个 OpenCode server 进程（桌面端 / CLI / 独立 Web 版）。每个 OpenCode server 进程各自持有一份本机宿主：首选 45731，被占用时顺延端口，**不复用其它进程的宿主**（复用会让宿主随另一个进程退出而消失）；GUI 面板通过 RPC 取当前进程的实际地址，聚焦时发现地址变化会自动重建内嵌页。
+- MRC 取流不再由各宿主进程内嵌：宿主 `/remote/mrc/stream` 会按需发现/拉起独立服务进程 `standalone/mrc-service.js`（registry `<配置目录>/mrc-service.json`，默认端口 45739），DSH / OpenCode / standalone 面板共享同一路 WebRTC 上游；设备流归属由 `<配置目录>/mrc-leases/` 抢占式租约决定（聚焦即抢、失焦保留、隐藏/断开让出）。OpenCode 侧默认 `ROKID_REMOTE_APP=OpenCode`；`ROKID_REMOTE_MRC_SERVICE=0` 可回退旧嵌入式模式。
 - 插件卸载/热重载默认保活宿主（`ROKID_REMOTE_OPENCODE_KEEPALIVE`），投屏会话与面板后端不会随插件重载断开；OpenCode server 进程退出时宿主一起回收。
-- MRC 设备端只允许一个 viewer：OpenCode 面板、DSH 面板、独立 Web 版不要同时拉同一台设备的 MRC。
+- MRC 设备端只允许一个 viewer：独立服务 + 抢占式租约已统一协调 OpenCode 面板、DSH 面板与独立 Web 版的同一设备流（聚焦窗口抢占、其它窗口 standby 不断连）；跨机器场景（两台电脑连同一台设备）仍不在本机租约覆盖范围内。
 - 内嵌 Web 面板需要 OpenCode Browser 引擎（WebSocket / WebCodecs）；不可用时自动回退系统浏览器打开同一地址。
 - 本子包为 `private` 本地插件，不发布 npm；不设置 `"type": "module"`，服务端入口用 `.mjs`，`gui/init.js` 保持 CommonJS（OpenCode Desktop GUI 插件约定）。
 

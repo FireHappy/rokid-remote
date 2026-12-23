@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { MrcHub } from '../src/mrc/hub.js'
+import { MrcLease } from '../src/mrc/lease.js'
 
 class FakeUpstream extends EventEmitter {
   constructor() {
@@ -462,4 +466,362 @@ test('hub: 上游异常关闭后指数退避重试（retryCount 递增）', asyn
   upstreams[1].emit('closed')
   assert.equal(hub.entries.get('serial-1').retryCount, 2)
   await hub.dispose()
+})
+
+test('hub: 抢占式租约：focused 页面即抢占，失焦保留，新 focused/interactAt 覆盖', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  try {
+    const { hub, upstreams } = makeHub({
+      lease,
+      leaseCheckMs: 60_000,
+      participant: { id: 'DSH:1', app: 'DSH', pid: 1 },
+    })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      app: 'DSH',
+      participant: 'DSH:1',
+    })
+    assert.equal(upstreams.length, 1)
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+    upstreams[0].emit('config', { codec: 'avc1.64001F' })
+    const key1 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x01])
+    upstreams[0].emit('frame', { key: true, unit: key1 })
+    assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+
+    // A 失焦但没被抢占：租约保留、连接不断、继续收帧
+    hub.updatePresence('serial-1', a, { visible: true, focused: false })
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+    assert.equal(a.closed, false)
+    assert.equal(a.mrcRole, 'active')
+    const key2 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x02])
+    upstreams[0].emit('frame', { key: true, unit: key2 })
+    assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 2)
+
+    // B 获得焦点（OpenCode 宿主）→ 直接覆盖租约抢占；A 保持 WS standby
+    upstreams[0].connected = true
+    upstreams[0].frameCount = 1
+    const b = makeConn()
+    hub.subscribe('serial-1', b, {
+      visible: true,
+      focused: true,
+      since: 200,
+      interactAt: 200,
+      clientId: 'b',
+      app: 'OpenCode',
+      participant: 'OpenCode:2',
+    })
+    assert.equal(upstreams.length, 1, '抢占不重建上游')
+    assert.equal(lease.read('serial-1').owner.id, 'OpenCode:2:b')
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(a.closed, false, '被抢占窗口不断开')
+    assert.equal(b.mrcRole, 'active')
+    const delta = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9a])
+    upstreams[0].emit('frame', { key: false, unit: delta })
+    assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '新 owner 等本代 IDR')
+    const key3 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x03])
+    upstreams[0].emit('frame', { key: true, unit: key3 })
+    assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+    assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 2, 'standby 不再收帧')
+
+    // A 重新获得焦点且交互更新 → 反抢回来
+    hub.updatePresence('serial-1', a, { visible: true, focused: true, interactAt: 300 })
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+    assert.equal(a.mrcRole, 'active')
+    assert.equal(b.mrcRole, 'standby')
+    assert.equal(b.closed, false)
+    assert.equal(upstreams.length, 1)
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 租约 owner 隐藏/断开后下一可见客户端接手，上游不重建；全走后释放租约', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, graceMs: 40, leaseCheckMs: 60_000 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      participant: 'DSH:1',
+    })
+    await tick()
+    const b = makeConn()
+    hub.subscribe('serial-1', b, {
+      visible: true,
+      focused: false,
+      since: 200,
+      interactAt: 0,
+      clientId: 'b',
+      participant: 'DSH:1',
+    })
+    assert.equal(upstreams.length, 1)
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a', '无焦点新客户端不抢租约')
+    assert.equal(b.mrcRole, 'standby')
+
+    // owner 隐藏 → 释放租约，b 立即接手（上游不重建）
+    hub.updatePresence('serial-1', a, { visible: false })
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:b')
+    assert.equal(upstreams.length, 1)
+    assert.equal(b.mrcRole, 'active')
+    assert.equal(a.closed, false)
+    // 隐藏页面正常会关闭 WS；清理后只剩 b
+    hub.unsubscribe('serial-1', a, 'hidden')
+
+    hub.unsubscribe('serial-1', b, 'released')
+    assert.equal(lease.read('serial-1'), null, '所有客户端离开释放租约')
+    await tick(80)
+    assert.equal(hub.entries.has('serial-1'), false)
+    assert.equal(upstreams[0].stopped, true)
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 外部租约占用时本地让出上游并保持 standby，租约释放后自动接手', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  try {
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    const { hub, upstreams } = makeHub({ lease, leaseCheckMs: 25 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: false,
+      since: 100,
+      interactAt: 0,
+      clientId: 'a',
+      app: 'DSH',
+      participant: 'DSH:1',
+    })
+    assert.equal(upstreams.length, 0, '外部租约占用时本地不得起第二条上游')
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(lease.read('serial-1').owner.id, 'OpenCode:2:b')
+
+    // 外部释放 → 本地按 since 接手并 claim
+    lease.release('serial-1', 'OpenCode:2:b')
+    await tick(80)
+    assert.equal(upstreams.length, 1)
+    assert.equal(a.mrcRole, 'active')
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+
+    // 外部 focused 再次抢走租约 → 本地停上游、窗口保持连接 standby、不再重试
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    await tick(80)
+    assert.equal(upstreams[0].stopped, true)
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(a.closed, false)
+    assert.equal(upstreams.length, 1, '让出期间不重建上游')
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: starting 期间被外部租约抢占后再释放，能补起新上游且无僵尸状态', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const upstreams = []
+  class DeferredUpstream extends EventEmitter {
+    constructor() {
+      super()
+      this.stopped = false
+      this.connected = false
+      this.frameCount = 0
+      this.keyframeRequests = 0
+    }
+    async requestKeyframe() {
+      return true
+    }
+    async start() {
+      return new Promise((resolve) => {
+        this.resolveStart = resolve
+      })
+    }
+    async stop() {
+      this.stopped = true
+    }
+  }
+  try {
+    const { hub } = makeHub({
+      lease,
+      leaseCheckMs: 25,
+      createUpstream: () => {
+        const upstream = new DeferredUpstream()
+        upstreams.push(upstream)
+        return upstream
+      },
+    })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      app: 'DSH',
+      participant: 'DSH:1',
+    })
+    const entry = hub.entries.get('serial-1')
+    assert.equal(upstreams.length, 1)
+    assert.equal(entry.starting, true, 'upstream.start 仍悬挂')
+    assert.equal(entry.upstream, upstreams[0])
+
+    // 启动悬挂期间外部宿主抢到租约：本地让出并作废在途 start
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    await tick(100)
+    assert.equal(upstreams[0].stopped, true)
+    assert.equal(entry.starting, false, '在途 start 已作废，不阻塞后续启动')
+    assert.equal(entry.activeConn, null)
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(a.closed, false)
+
+    // 外部释放租约：即使旧 upstream.start 仍悬挂，也能立刻起新上游
+    lease.release('serial-1', 'OpenCode:2:b')
+    await tick(120)
+    assert.equal(upstreams.length, 2, '应补起新的上游')
+    assert.equal(entry.activeConn, a)
+    assert.equal(a.mrcRole, 'active')
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+    assert.equal(entry.upstream, upstreams[1])
+
+    // 旧 start 晚到 resolve 不得覆盖/再起第三条上游
+    upstreams[0].resolveStart()
+    await tick(40)
+    assert.equal(upstreams.length, 2)
+    assert.equal(entry.upstream, upstreams[1])
+    assert.equal(entry.activeConn, a)
+    upstreams[1].resolveStart?.()
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 零客户端宽限期保留上游时，外部租约抢占立即释放避免双 viewer', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, graceMs: 400, leaseCheckMs: 25 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      participant: 'DSH:1',
+    })
+    await tick()
+    hub.unsubscribe('serial-1', a, 'released')
+    assert.equal(lease.read('serial-1'), null, '正常离开释放租约')
+    assert.equal(hub.entries.has('serial-1'), true, '宽限期内保留 entry/上游')
+    assert.equal(upstreams[0].stopped, false)
+
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    await tick(100)
+    assert.equal(hub.entries.has('serial-1'), false, '外部抢占后立即移除宽限期 entry')
+    assert.equal(upstreams[0].stopped, true)
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 租约心跳续租不过期；外部租约过期后本地自动接手', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 120 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, leaseCheckMs: 25 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      participant: 'DSH:1',
+    })
+    await tick(260)
+    assert.equal(lease.read('serial-1')?.owner.id, 'DSH:1:a', '心跳续租后本地租约仍有效')
+    assert.equal(upstreams.length, 1)
+
+    // 外部宿主抢走且停止续租：本地先让出，TTL 过期后自动接手
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    await tick(75)
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(upstreams[0].stopped, true)
+    await tick(180)
+    assert.equal(a.mrcRole, 'active')
+    assert.equal(lease.read('serial-1')?.owner.id, 'DSH:1:a')
+    assert.equal(upstreams.length, 2, '过期接手后重起本地上游')
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 宽限期 lease-lost 后同 serial 重新订阅，旧 grace timer 不得误删新 entry/上游', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, graceMs: 120, leaseCheckMs: 20 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      participant: 'DSH:1',
+    })
+    await tick()
+    // 正常离开进入宽限期（旧 releaseTimer 120ms）
+    hub.unsubscribe('serial-1', a, 'released')
+    assert.equal(hub.entries.has('serial-1'), true)
+
+    // 宽限期内外部租约抢占 → lease-lost 释放旧 entry/上游并清旧 timer
+    lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
+    await tick(60)
+    assert.equal(hub.entries.has('serial-1'), false)
+    assert.equal(upstreams[0].stopped, true)
+
+    // 新客户端重新订阅：创建 E2 + 新上游，focused 抢占租约
+    const c = makeConn()
+    hub.subscribe('serial-1', c, {
+      visible: true,
+      focused: true,
+      since: 200,
+      interactAt: 200,
+      clientId: 'c',
+      participant: 'DSH:1',
+    })
+    const entry2 = hub.entries.get('serial-1')
+    assert.ok(entry2)
+    assert.equal(upstreams.length, 2)
+    assert.equal(entry2.activeConn, c)
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:c')
+
+    // 等待超过旧 E1 的 graceMs：旧 timer 已被清，新 entry/上游/租约必须存活
+    await tick(180)
+    assert.equal(hub.entries.get('serial-1'), entry2, '新 entry 未被旧 timer 删除')
+    assert.equal(upstreams[1].stopped, false, '新上游存活')
+    assert.equal(entry2.activeConn, c)
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:c')
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
