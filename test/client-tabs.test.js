@@ -174,3 +174,31 @@ test('客户端「显示」来源：保存 scrcpy 后立刻解析到 scrcpy，�
     'dev-1': 'scrcpy:2',
   })
 })
+
+test('客户端 MRC Worker：能力探测与 badge 文案', () => {
+  const { exports } = loadClient({ search: '?panel=tab-worker' })
+  assert.equal(typeof exports.mrcWorkerMain, 'function')
+  const full = {
+    Worker: function () {},
+    OffscreenCanvas: function () {},
+    Blob: function () {},
+    URL: { createObjectURL: () => 'blob:x' },
+    HTMLCanvasElement: { prototype: { transferControlToOffscreen() {} } },
+  }
+  assert.equal(exports.mrcWorkerSupported(full), true)
+  assert.equal(exports.mrcWorkerSupported({ ...full, Worker: undefined }), false)
+  assert.equal(exports.mrcWorkerSupported({ ...full, OffscreenCanvas: undefined }), false)
+  assert.equal(exports.mrcWorkerSupported({ ...full, Blob: undefined }), false)
+  assert.equal(exports.mrcWorkerSupported({ ...full, URL: undefined }), false)
+  assert.equal(exports.mrcWorkerSupported({ ...full, HTMLCanvasElement: undefined }), false)
+
+  assert.equal(exports.mrcBadgeText('gray', 1920, 1200, 30), 'HUB · Gray · 1920×1200 · 30fps')
+  assert.equal(exports.mrcBadgeText('rgb', 1920, 1200, 60), 'HUB · Rgb · 1920×1200 · 60fps')
+  assert.equal(exports.mrcBadgeText('', 1280, 720, 15), 'HUB · 1280×720 · 15fps')
+
+  // worker 源码是自包含函数（可 toString 后放进 Blob 执行）：不引用闭包外的变量
+  const src = exports.mrcWorkerMain.toString()
+  assert.ok(src.includes('VideoDecoder'))
+  assert.ok(src.includes('postMessage'))
+  assert.ok(src.includes('onmessage'))
+})

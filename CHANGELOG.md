@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed
+- MRC 收帧 → 解码 → 绘制整体搬进 Web Worker + OffscreenCanvas：Worker 内自建 WS（`/remote/mrc/stream` 协议、presence/refresh/close reason 语义不变）、`VideoDecoder` 硬件解码、`drawImage` 到转移后的 OffscreenCanvas；主线程每秒只收一条 stats 更新角标，不再逐帧 `drawImage` / 改状态。`Worker`/`OffscreenCanvas` 不可用时自动回退原主线程解码路径；standby 改为覆盖层，隐藏/失焦/停止语义不变（`×` 隐藏立即释放、失焦 90s 宽限）。
+
 ## [1.7.0] - 2026-12-23
 
 ### Changed
