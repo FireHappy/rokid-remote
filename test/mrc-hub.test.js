@@ -70,10 +70,10 @@ const textOf = (entry) => {
   }
 }
 
-test('hub: 单上游扇出到多个窗口，config 与关键帧缓存补发', async () => {
+test('hub: 单上游 active 仲裁：standby 不发帧，聚焦切换后补 config/PLI，不重建上游', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
-  hub.subscribe('serial-1', a)
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
   assert.equal(upstreams.length, 1)
   await tick()
 
@@ -88,21 +88,225 @@ test('hub: 单上游扇出到多个窗口，config 与关键帧缓存补发', as
   assert.equal(binaries.length, 1)
   assert.equal(Buffer.compare(binaries[0], key), 0)
 
-  // 流已在跑后第二个窗口接入 = 热接入：不得补陈旧关键帧，改为请求 PLI 等新 IDR
+  // a 失焦但仍是唯一可见客户端：不得断开、不得让出，继续收帧
+  hub.updatePresence('serial-1', a, { visible: true, focused: false })
+  assert.equal(a.closed, false, '失焦不应断开连接')
+  assert.equal(a.mrcRole, 'active', '没有更高优先级窗口时继续 active')
+  const keyKeep = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x81])
+  upstreams[0].emit('frame', { key: true, unit: keyKeep })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 2, '失焦后仍继续收帧')
+
+  // b 可见且聚焦 = 更高优先级，请求流后接手；a 变 standby 但连接保持
   upstreams[0].connected = true
   upstreams[0].frameCount = 1
   const b = makeConn()
-  hub.subscribe('serial-1', b)
-  assert.equal(upstreams.length, 1, '第二个窗口复用同一上游')
-  assert.equal(textOf(b.sent[0])?.type, 'config')
-  assert.equal(textOf(b.sent[0])?.codec, 'avc1.64001F')
+  hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 0 })
+  assert.equal(upstreams.length, 1, '复用同一上游不重建')
+  assert.equal(a.closed, false, '让出但不断开')
+  assert.equal(a.mrcRole, 'standby')
+  assert.equal(b.mrcRole, 'active')
+  assert.equal(textOf(b.sent.find((p) => textOf(p)?.type === 'state' && textOf(p)?.state === 'active'))?.state, 'active')
+  const bConfig = b.sent.map(textOf).find((m) => m && m.type === 'config')
+  assert.equal(bConfig?.codec, 'avc1.64001F', '新 active 补发 config')
   assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '热接入不补陈旧关键帧')
   assert.equal(upstreams[0].keyframeRequests, 1, '请求设备出新 IDR（PLI）')
   const key2 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x99])
   upstreams[0].emit('frame', { key: true, unit: key2 })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 2, 'standby 不再收帧')
   const fresh = b.sent.filter((p) => Buffer.isBuffer(p))
-  assert.equal(fresh.length, 1, '新 IDR 到达后下发')
+  assert.equal(fresh.length, 1, '新 IDR 到达后只下发给 active')
   assert.equal(Buffer.compare(fresh[0], key2), 0)
+  await hub.dispose()
+})
+
+test('hub: 可见窗口都无焦点时按先来后到（since 更早者 active），后来聚焦才抢占', async () => {
+  const { hub, upstreams } = makeHub()
+  const early = makeConn()
+  const late = makeConn()
+  hub.subscribe('serial-1', early, { visible: true, focused: false, since: 100, interactAt: 0 })
+  hub.subscribe('serial-1', late, { visible: true, focused: false, since: 200, interactAt: 0 })
+  await tick()
+  assert.equal(early.mrcRole, 'active')
+  assert.equal(late.mrcRole, 'standby')
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xaa])
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(early.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+  assert.equal(late.sent.filter((p) => Buffer.isBuffer(p)).length, 0)
+
+  // 后开窗口获得焦点 → 更高优先级抢占；早开窗口变 standby 但不断开
+  hub.updatePresence('serial-1', late, { focused: true })
+  assert.equal(late.mrcRole, 'active')
+  assert.equal(early.mrcRole, 'standby')
+  assert.equal(early.closed, false)
+  const key2 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xbb])
+  upstreams[0].emit('frame', { key: true, unit: key2 })
+  assert.equal(early.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+  const lateFrames = late.sent.filter((p) => Buffer.isBuffer(p))
+  assert.ok(lateFrames.length >= 1, '新 active 收到关键帧')
+  assert.equal(Buffer.compare(lateFrames.at(-1), key2), 0)
+  await hub.dispose()
+})
+
+test('hub: 同窗口多面板（都 focused）按最近交互 interactAt 先后选 active', async () => {
+  const { hub } = makeHub()
+  const panelA = makeConn()
+  const panelB = makeConn()
+  hub.subscribe('serial-1', panelA, { visible: true, focused: true, since: 100, interactAt: 0 })
+  hub.subscribe('serial-1', panelB, { visible: true, focused: true, since: 50, interactAt: 0 })
+  await tick()
+  assert.equal(panelB.mrcRole, 'active', 'interactAt 相同按 since 更早')
+  assert.equal(panelA.mrcRole, 'standby')
+  hub.updatePresence('serial-1', panelA, { interactAt: 500 })
+  assert.equal(panelA.mrcRole, 'active', '最近交互的面板优先')
+  assert.equal(panelB.mrcRole, 'standby')
+  await hub.dispose()
+})
+
+test('hub: active 隐藏后由其它可见 standby 立即接手，上游不重建；全部隐藏才立即释放', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  const b = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  hub.subscribe('serial-1', b, { visible: true, focused: false, since: 200, interactAt: 0 })
+  await tick()
+  assert.equal(upstreams.length, 1)
+  assert.equal(a.mrcRole, 'active')
+  assert.equal(b.mrcRole, 'standby')
+  upstreams[0].connected = true
+  upstreams[0].frameCount = 1
+
+  hub.unsubscribe('serial-1', a, 'hidden')
+  assert.equal(b.mrcRole, 'active', '隐藏后无需等待，下一可见窗口接手')
+  assert.equal(upstreams[0].stopped, false, '上游不重建')
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xcc])
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+
+  hub.unsubscribe('serial-1', b, 'hidden')
+  await tick(20)
+  assert.equal(upstreams[0].stopped, true, '没有可见客户端时立即释放上游')
+  await hub.dispose()
+})
+
+test('hub: active 切换强制 PLI，切换后等新关键帧前的 delta 不发', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xaa])
+  upstreams[0].emit('config', { codec: 'avc1.64001F' })
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+
+  upstreams[0].connected = true
+  upstreams[0].frameCount = 1
+  // 模拟刚刚发过 PLI，命中常规 1s 节流；active 切换必须强制发出不受节流影响
+  const entry = hub.entries.get('serial-1')
+  entry.pliAt = Date.now()
+  const pliBefore = upstreams[0].keyframeRequests
+  const b = makeConn()
+  hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 1 })
+  assert.equal(b.mrcRole, 'active', '更高优先级 focused 窗口抢占')
+  assert.equal(upstreams[0].keyframeRequests, pliBefore + 1, 'active 切换强制 PLI 不受 1s 节流')
+
+  const delta = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9a])
+  upstreams[0].frameCount = 2
+  upstreams[0].emit('frame', { key: false, unit: delta })
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '新 active 拿到新 IDR 前不喂 delta')
+
+  const key2 = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xbb])
+  upstreams[0].emit('frame', { key: true, unit: key2 })
+  const fresh = b.sent.filter((p) => Buffer.isBuffer(p))
+  assert.equal(fresh.length, 1, '新 IDR 过后恢复发帧')
+  assert.equal(Buffer.compare(fresh[0], key2), 0)
+  await hub.dispose()
+})
+
+test('hub: 上游重建清空旧 config/关键帧缓存，新流 delta 不放行、不补旧 key', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  const oldKey = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x01])
+  upstreams[0].emit('config', { codec: 'avc1.64001F' })
+  upstreams[0].emit('frame', { key: true, unit: oldKey })
+  const oldCount = a.sent.filter((p) => Buffer.isBuffer(p)).length
+  assert.equal(oldCount, 1)
+
+  // 上游异常关闭 → 自动重试出新上游
+  upstreams[0].emit('closed')
+  await tick(70)
+  assert.equal(upstreams.length, 2, '重试后重建上游')
+  const entry = hub.entries.get('serial-1')
+  assert.equal(entry.pendingKey, null, '旧关键帧缓存已清空')
+  assert.equal(entry.lastConfig, null, '旧 config 缓存已清空')
+
+  const delta = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9a])
+  upstreams[1].frameCount = 2
+  upstreams[1].emit('frame', { key: false, unit: delta })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, oldCount, '新上游关键帧前不发 delta')
+
+  upstreams[1].connected = true
+  upstreams[1].frameCount = 2
+  const b = makeConn()
+  hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 1 })
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0, '不补发旧上游关键帧')
+  assert.equal(b.sent.map(textOf).some((m) => m && m.type === 'config'), false, '不补旧上游 config')
+  const newKey = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x02])
+  upstreams[1].emit('frame', { key: true, unit: newKey })
+  const bFrames = b.sent.filter((p) => Buffer.isBuffer(p))
+  assert.equal(bFrames.length, 1)
+  assert.equal(Buffer.compare(bFrames[0], newKey), 0)
+  await hub.dispose()
+})
+
+test('hub: 所有客户端 visible=false 立即释放上游（不等 close 帧），重新可见可再起', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  hub.updatePresence('serial-1', a, { visible: false })
+  await tick(20)
+  assert.equal(hub.entries.has('serial-1'), false, '全部不可见时立即移除 entry')
+  assert.equal(upstreams[0].stopped, true, '全部不可见时立即释放上游')
+  assert.equal(a.closed, true)
+
+  const b = makeConn()
+  hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 0 })
+  await tick()
+  assert.equal(upstreams.length, 2, '重新可见订阅可再起上游')
+  await hub.dispose()
+})
+
+test('hub: 一个可见 standby + 一个 presence visible=false 时，hidden 客户端不收帧且不改 active', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  const b = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  hub.subscribe('serial-1', b, { visible: true, focused: false, since: 200, interactAt: 0 })
+  await tick()
+  assert.equal(a.mrcRole, 'active')
+  assert.equal(b.mrcRole, 'standby')
+  hub.updatePresence('serial-1', b, { visible: false })
+  assert.equal(hub.entries.get('serial-1').activeConn, a, 'hidden 客户端不改 active')
+  assert.equal(hub.entries.has('serial-1'), true, '仍有可见 active 时不释放')
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xee])
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 0)
+  await hub.dispose()
+})
+
+test('hub: close 无 reason 但 presence.visible=false 按 hidden 立即释放', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  a.presence.visible = false
+  hub.unsubscribe('serial-1', a, '')
+  await tick(20)
+  assert.equal(hub.entries.has('serial-1'), false)
+  assert.equal(upstreams[0].stopped, true)
   await hub.dispose()
 })
 

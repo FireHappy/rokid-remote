@@ -25,8 +25,8 @@ export class MrcHub {
     this.disposed = false
   }
 
-  /** 面板订阅该 serial 的 MRC 流；立即先发最近 config，再发缓存关键帧 */
-  subscribe(serial, conn) {
+  /** 面板订阅该 serial 的 MRC 流；按 presence 选 active，只向 active 发帧 */
+  subscribe(serial, conn, presence) {
     if (this.disposed) return null
     let entry = this.entries.get(serial)
     let created = false
@@ -37,28 +37,140 @@ export class MrcHub {
     }
     this._clearTimer(entry)
     entry.clients.add(conn)
+    const now = Date.now()
+    conn.presence = {
+      visible: !presence || presence.visible !== false,
+      focused: !presence || presence.focused !== false,
+      since: presence && Number.isFinite(Number(presence.since)) ? Number(presence.since) : now,
+      interactAt: presence && Number.isFinite(Number(presence.interactAt)) ? Number(presence.interactAt) : 0,
+      order: ++entry.nextOrder,
+    }
+    conn.mrcRole = ''
     if (created || (!entry.upstream && !entry.starting)) this._start(entry)
     if (entry.upstream && entry.upstream.connected) this._armKeepalive(entry)
-    if (entry.lastConfig) this._send(conn, JSON.stringify({ type: 'config', codec: entry.lastConfig.codec }))
-    // 冷启动（上游刚建、还没出过帧）：缓存关键帧就是第一帧，直接补发不会错位。
-    // 热接入（流已在跑）：缓存关键帧已陈旧，补发会让客户端用旧 IDR 解后续 P 帧花屏，
-    // 改为请求 PLI 让设备立刻出新 IDR；2s 内没等到才退化为缓存帧（至少出图）。
-    const warm = Boolean(entry.upstream && entry.upstream.connected && entry.upstream.frameCount > 0)
-    if (entry.pendingKey && !warm) {
-      this._send(conn, entry.pendingKey)
-    } else if (entry.pendingKey) {
-      conn.freshSince = Date.now()
-      this._requestKeyframe(entry)
-      conn.keyFallback = setTimeout(() => {
-        conn.keyFallback = null
-        if (conn.readyState !== 1) return
-        if (entry.keyAt >= conn.freshSince) return
-        if (entry.pendingKey) this._send(conn, entry.pendingKey)
-      }, 2000)
-      conn.keyFallback.unref?.()
-    }
+    this._selectActive(entry)
     this.log(`[mrc-hub] +client serial=${serial} n=${entry.clients.size}`)
     return entry
+  }
+
+  /** 客户端上报可见/焦点/交互时间；Hub 按 active 优先级切换并只向 active 发帧 */
+  updatePresence(serial, conn, presence) {
+    const entry = this.entries.get(serial)
+    if (!entry || !entry.clients.has(conn)) return false
+    const p = conn.presence || {}
+    if (presence && presence.visible !== undefined) p.visible = presence.visible !== false
+    if (presence && presence.focused !== undefined) p.focused = presence.focused === true
+    if (presence && Number.isFinite(Number(presence.since))) p.since = Number(presence.since)
+    if (presence && Number.isFinite(Number(presence.interactAt))) p.interactAt = Number(presence.interactAt)
+    if (p.order === undefined) p.order = ++entry.nextOrder
+    conn.presence = p
+    this._selectActive(entry)
+    // 所有客户端都不可见（例如 visible=false 后 WS 尚未断开/关闭帧丢失）：立即释放上游，不等宽限期
+    const anyVisible = [...entry.clients].some(
+      (client) => client.readyState === 1 && (!client.presence || client.presence.visible !== false),
+    )
+    if (!anyVisible && entry.clients.size > 0 && !this.disposed) {
+      this._release(entry, 'hidden').catch(() => {})
+    }
+    return true
+  }
+
+  _pickActive(entry) {
+    const candidates = []
+    for (const conn of entry.clients) {
+      if (!conn || conn.readyState !== 1) continue
+      const p = conn.presence || {}
+      if (p.visible === false) continue
+      candidates.push(conn)
+    }
+    if (!candidates.length) return null
+    candidates.sort((a, b) => {
+      const pa = a.presence || {}
+      const pb = b.presence || {}
+      const fa = pa.focused !== false
+      const fb = pb.focused !== false
+      if (fa !== fb) return fa ? -1 : 1
+      if (fa && fb) {
+        const ia = Number(pa.interactAt) || 0
+        const ib = Number(pb.interactAt) || 0
+        if (ia !== ib) return ib - ia
+      }
+      const sa = Number(pa.since) || 0
+      const sb = Number(pb.since) || 0
+      if (sa !== sb) return sa - sb
+      return (Number(pa.order) || 0) - (Number(pb.order) || 0)
+    })
+    return candidates[0]
+  }
+
+  _selectActive(entry) {
+    const next = this._pickActive(entry)
+    const changed = entry.activeConn !== next
+    entry.activeConn = next
+    if (changed && next && next.keyFallback) {
+      clearTimeout(next.keyFallback)
+      next.keyFallback = null
+    }
+    for (const conn of entry.clients) {
+      const role = conn === next ? 'active' : 'standby'
+      if (conn.mrcRole === role) continue
+      conn.mrcRole = role
+      try {
+        if (conn.readyState === 1) conn.send(JSON.stringify({ type: 'state', state: role }))
+      } catch {
+        /* ignore */
+      }
+    }
+    if (changed && next) this._activateClient(entry, next)
+  }
+
+  _activateClient(entry, conn) {
+    if (conn.keyFallback) {
+      clearTimeout(conn.keyFallback)
+      conn.keyFallback = null
+    }
+    // 新 active 在拿到本代新 IDR 前不得吃 delta（旧窗口重新 active 时旧解码链也可能缺参考帧）
+    conn.awaitKey = true
+    conn.freshSince = Date.now()
+    if (entry.lastConfig) this._send(conn, JSON.stringify({ type: 'config', codec: entry.lastConfig.codec }))
+    // 冷启动（新上游/还没出过帧）：缓存关键帧就是本代第一帧，可直接补发（rebuild 时缓存已清空）。
+    // 热切换（流已在跑）：请求 PLI 立即出新 IDR 且不受 1s 节流限制；2s 没等到才回退缓存帧，
+    // 回退前再请求一次 PLI，避免陈旧 IDR + 当前 P 帧参考链断裂。
+    const warm = Boolean(entry.upstream && entry.upstream.connected && entry.upstream.frameCount > 0)
+    if (warm) {
+      this._requestKeyframe(entry, true)
+      conn.keyFallback = setTimeout(() => {
+        conn.keyFallback = null
+        if (conn.readyState !== 1 || entry.activeConn !== conn) return
+        if (entry.keyAt >= conn.freshSince) return
+        this._requestKeyframe(entry, true)
+        if (entry.pendingKey) {
+          this._send(conn, entry.pendingKey)
+          conn.awaitKey = false
+        }
+      }, 2000)
+      conn.keyFallback.unref?.()
+    } else if (entry.pendingKey) {
+      this._send(conn, entry.pendingKey)
+      conn.awaitKey = false
+    }
+  }
+
+  /** 上游代际切换（closed/失败/新上游启动）：清掉上一条流的 config/关键帧缓存，重置所有客户端等新 key */
+  _resetUpstreamCache(entry) {
+    entry.lastConfig = null
+    entry.pendingKey = null
+    entry.pendingKeyAt = 0
+    entry.keyAt = 0
+    entry.pliAt = 0
+    for (const conn of entry.clients) {
+      if (conn.keyFallback) {
+        clearTimeout(conn.keyFallback)
+        conn.keyFallback = null
+      }
+      conn.awaitKey = true
+      conn.freshSince = Date.now()
+    }
   }
 
   /** 面板主动请求新关键帧（前端解码积压、跳过 delta 后立即要 IDR） */
@@ -75,12 +187,19 @@ export class MrcHub {
       clearTimeout(conn.keyFallback)
       conn.keyFallback = null
     }
+    const wasActive = entry.activeConn === conn
     entry.clients.delete(conn)
+    if (wasActive) entry.activeConn = null
     this.log(`[mrc-hub] -client serial=${serial} n=${entry.clients.size}${reason ? ' reason=' + reason : ''}`)
+    if (entry.clients.size > 0 && !this.disposed) {
+      this._selectActive(entry)
+      return
+    }
     if (entry.clients.size === 0 && !this.disposed) {
-      // 窗口隐藏 = 用户不要后台连接：立即释放设备侧 viewer，不等宽限期。
+      // 窗口隐藏 = 用户不要后台连接：立即释放设备侧 viewer，不等宽限期（无 close 帧时按 presence.visible=false 兜底）。
       // 失焦/切源仍走 90s 宽限，保证切窗口秒接。
-      if (reason === 'hidden') this._release(entry)
+      const hidden = reason === 'hidden' || Boolean(conn.presence && conn.presence.visible === false)
+      if (hidden) this._release(entry)
       else this._scheduleRelease(entry)
     }
   }
@@ -111,6 +230,8 @@ export class MrcHub {
       keyAt: 0,
       pliAt: 0,
       clients: new Set(),
+      activeConn: null,
+      nextOrder: 0,
       releaseTimer: null,
       retryTimer: null,
       keepaliveTimer: null,
@@ -126,6 +247,8 @@ export class MrcHub {
       if (entry.upstream.state !== 'closed') return
       entry.upstream = null
     }
+    // 新上游代际：清掉上一条流的 config/关键帧缓存，避免新流 delta 用旧 pendingKey 放行或补陈旧帧
+    this._resetUpstreamCache(entry)
     const base = this.resolveBase(entry.serial)
     if (!base) {
       this._broadcast(entry, JSON.stringify({ type: 'error', message: '设备没有可用 IP（需要 adb 走 TCP 或已回填 host）' }))
@@ -154,7 +277,7 @@ export class MrcHub {
       } else if (!entry.pendingKey) {
         return
       }
-      this._broadcast(entry, frame.unit)
+      this._sendFrame(entry, frame.unit, Boolean(frame.key))
     })
     upstream.on('state', (state) => {
       if (!current()) return
@@ -165,8 +288,9 @@ export class MrcHub {
         } catch {
           /* 回调失败不影响投屏 */
         }
-        // 建连后立刻要一个 IDR：设备自然关键帧很稀疏，不等 5s keepalive，重连首帧更快。
-        this._requestKeyframe(entry)
+        // 建连后立刻要一个 IDR：设备自然关键帧很稀疏，不等 5s keepalive，重连首帧更快；
+        // 新上游代际不受旧代 PLI 的 1s 节流限制。
+        this._requestKeyframe(entry, true)
         // 长跑兜底：设备编码器偶发降级/丢包时，定期请求新 IDR，几秒内自愈而不是一直花屏。
         this._armKeepalive(entry)
       }
@@ -188,6 +312,7 @@ export class MrcHub {
       }
       entry.upstream = null
       upstream.stop().catch(() => {})
+      this._resetUpstreamCache(entry)
       if (this.disposed || entry.clients.size === 0) return
       // 上游异常断开（RTP 超时 / 设备侧重启）：在宽限期内自动重试，避免用户看到永久黑屏
       entry.state = 'retrying'
@@ -202,6 +327,7 @@ export class MrcHub {
         return
       }
       entry.upstream = null
+      this._resetUpstreamCache(entry)
       this._broadcast(entry, JSON.stringify({ type: 'error', message: error instanceof Error ? error.message : String(error) }))
       if (entry.clients.size) this._scheduleRetry(entry)
     } finally {
@@ -249,6 +375,7 @@ export class MrcHub {
     entry.state = 'closed'
     entry.pendingKey = null
     entry.lastConfig = null
+    entry.activeConn = null
     const upstream = entry.upstream
     entry.upstream = null
     // 只有用户显式「停止投屏」才让所有窗口进入停止态；内部重启/切换的释放不能让窗口误以为用户点了停止。
@@ -285,17 +412,27 @@ export class MrcHub {
     }
   }
 
-  _requestKeyframe(entry) {
+  _requestKeyframe(entry, force = false) {
     const upstream = entry.upstream
     if (!upstream || typeof upstream.requestKeyframe !== 'function') return
     const now = Date.now()
-    if (now - entry.pliAt < 1000) return // 1s 节流，多窗口同时接入只发一次
+    if (!force && now - entry.pliAt < 1000) return // 常规 1s 节流；active 切换/新上游首帧用 force
     entry.pliAt = now
     Promise.resolve(upstream.requestKeyframe())
       .then((sent) => {
         if (sent) this.log(`[mrc-hub] pli serial=${entry.serial}`)
       })
       .catch(() => {})
+  }
+
+  _sendFrame(entry, payload, isKey = false) {
+    const conn = entry.activeConn
+    if (!conn || conn.readyState !== 1) return
+    if (conn.awaitKey) {
+      if (!isKey) return
+      conn.awaitKey = false
+    }
+    this._send(conn, payload)
   }
 
   _broadcast(entry, payload) {

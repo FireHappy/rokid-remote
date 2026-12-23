@@ -26,7 +26,7 @@
 | 设备层 | `src/device.js` | adb 封装（设备发现、详情、Display、配置持久化、截屏、坐标换算、输入注入、connect 输出校验） |
 | scrcpy | `src/scrcpy/` | scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、AU 组装、触摸注入、display_id 选择、直连传输 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
-| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（多窗口 fanout、90s 宽限、PLI 关键帧请求、断线退避重连） |
+| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（多窗口 presence 仲裁：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连） |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包；HTTP 流与 MRC 流/控制共用 |
 | 控制通道 | `src/bridge.js` + `src/ws.js` | 桥协议校验、`adb forward` 通道、探活/状态；错误区分 `bridge-no-listener / bridge-timeout / bridge-unreachable` |
 | 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
@@ -182,8 +182,9 @@ node standalone/server.js
 侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项（选项带分辨率 `MRC · Rgb · 1920×1200`），用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
 
 - 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）；`/remote/mrc/start` 幂等（设备已在同策略推流时复用，不再广播重启）并按 serial 串行化，成功后停掉同设备 scrcpy 会话。
-- 画面（v1.3.0+ 默认）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 扇出给所有面板窗口，WebCodecs 解码到 canvas；设备端 MRC 自己编码/合层，不经过 scrcpy 的虚拟屏采集。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`），失焦仍走宽限。
-- 稳定性：上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅可见且聚焦的窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；解码队列超 8 帧先丢 delta 并请求新 IDR。
+- 画面（v1.3.0+ 默认）：宿主用 werift 作为设备侧唯一 WebRTC viewer，把 H.264 经 `/remote/mrc/stream` WS 下发给唯一 active 窗口，WebCodecs 解码到 canvas；设备端 MRC 自己编码/合层，不经过 scrcpy 的虚拟屏采集。多窗口共享一路上游，设备不再被反复 takeover；最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`）。
+- 激活窗口仲裁：可见窗口保持 WS 并上报 presence（`visible / focused / since / interactAt`），宿主 `MrcHub` 为每个设备选唯一 active——有焦点者优先（同窗口多面板按最近交互），都没有焦点时按挂载先后（先来后到）；只向 active 发帧，其它可见窗口 `standby` 保持连接。可见窗口失焦**不会断开**，只有更高优先级窗口请求流时才让出（补发 config + 关键帧/PLI，不重建上游）；隐藏立即断开并在另有可见 standby 时直接接手，无可见客户端才释放上游。
+- 稳定性：上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅可见窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；解码队列超 8 帧先丢 delta 并请求新 IDR。
 - 停流：点「停止投屏」或切回 scrcpy 时发 `--ez start false`，同时拆掉本地 hub 上游并落「用户停止」闩锁——窗口轮询 / 回前台 / 多窗口自动起流都不会再把流拉起（`/remote/mrc` 的 `userStopped` 可见），只有点「开始投屏」（`manual:true`）恢复；`/remote/mrc` 里可看到 `state/width/height/strategy`。启动/关闭过程中按钮显示「启动中…/关闭中…」且不可交互，状态条以设备真实状态为准（`空闲` 即停止完成）。
 - 多窗口策略：以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威；轮询发现真实策略与自己的选择不一致就切换并提示「已同步」。
 - 回退路径：内嵌播放页 `http://<设备IP>:18080/video` 经同源反代 `GET /remote/mrc/viewer` 加载（端点改写、SSE 关闭、500ms 轮询兜底），只在 localStorage `rokid-remote:mrc-local` 设为 `0`（禁用本地流）时使用；WS 断线不再自动回退 iframe，避免两个 viewer 互踢。
