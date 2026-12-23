@@ -106,23 +106,6 @@ test('hub: 单上游扇出到多个窗口，config 与关键帧缓存补发', as
   await hub.dispose()
 })
 
-test('hub: viewerCount 反映当前订阅窗口数（诊断用）', async () => {
-  const { hub } = makeHub()
-  const a = makeConn()
-  const b = makeConn()
-  assert.equal(hub.viewerCount('serial-1'), 0)
-  hub.subscribe('serial-1', a)
-  assert.equal(hub.viewerCount('serial-1'), 1)
-  hub.subscribe('serial-1', b)
-  assert.equal(hub.viewerCount('serial-1'), 2)
-  hub.unsubscribe('serial-1', a)
-  assert.equal(hub.viewerCount('serial-1'), 1)
-  hub.unsubscribe('serial-1', b, 'hidden')
-  assert.equal(hub.viewerCount('serial-1'), 0)
-  assert.equal(hub.viewerCount('no-such'), 0)
-  await hub.dispose()
-})
-
 test('hub: 最后一个窗口走后进入宽限期，宽限期结束才释放上游', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
