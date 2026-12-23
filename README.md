@@ -107,6 +107,16 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 服务端每 5s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 5s → 10s 退避）；
 连续 3 次失败自动 `adb kill-server` + `start-server` 重建（30s 内最多一次），状态在 `/remote/state` 的 `adb` 字段。
 
+## 设备能力配置表（Rokid vs 普通 Android）
+
+`src/device-profiles.js` 维护 Rokid 设备配置表（`ROKID_DEVICE_PROFILES`）：按 `info.model` / `info.name` 匹配，命中才具备对应能力。
+
+- 目前收录 **Rokid Station 3**：`model = RG-station3 / RG_station3` 或 `name = station3` → `mrc: true`、`uxr: true`
+- 普通 Android 设备（手机等）匹配不到 → `profile: generic`：`mrc: false`、`uxr: false`，只走 **scrcpy 投屏 + scrcpy 控制（触摸注入）**
+- `/remote/state` 的 `device.capabilities` 返回 `{ profile, profileName, rokid, mrc, uxr, scrcpy, scrcpyControl, control }`；新 Rokid 机型只需在表里追加一条
+- 服务端强制：非 Rokid 设备的 `/remote/mrc*` 返回 `mrc-unsupported`，`/remote/bridge*`（bridge/connect）返回 `uxr-unsupported`；scrcpy 相关路由不受影响
+- 客户端：非 Rokid 设备隐藏 Display 下拉里的 MRC 项并停掉 MRC 轮询；点击/拖动画面直接走 scrcpy 触摸注入，不进入相机接管（UXR 控制器）/右键旋转/WASD/滚轮；Rokid 设备保持 MRC + UXR 控制器行为
+
 ## 安装（桌面 profile）
 
 ```sh

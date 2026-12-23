@@ -38,11 +38,11 @@ const shellLine = params.join(' ')
 const DEFAULT_DEVICES = ['List of devices attached', 'fake-serial\tdevice', ''].join('\n')
 const DEFAULT_PROPS = [
   '[ro.boot.serialno]: [FAKE123456]',
-  '[ro.product.name]: [fake_device]',
-  '[ro.product.model]: [Fake XR Glasses]',
-  '[ro.product.manufacturer]: [FakeCorp]',
-  '[ro.build.version.release]: [13]',
-  '[ro.build.version.sdk]: [33]',
+  '[ro.product.name]: [station3]',
+  '[ro.product.model]: [RG-station3]',
+  '[ro.product.manufacturer]: [Rokid]',
+  '[ro.build.version.release]: [16]',
+  '[ro.build.version.sdk]: [36]',
   '',
 ].join('\n')
 const DEFAULT_DISPLAY = [

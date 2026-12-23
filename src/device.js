@@ -16,6 +16,7 @@ import { accessSync, constants as fsConstants } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { deviceCapabilities } from './device-profiles.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -542,7 +543,18 @@ export async function deviceState(serial, options = {}) {
     devices,
   }
   if (stale) base.stale = true
-  if (!online) return { ...base, info: {}, model: '', size: null, displays: [], battery: null, displayId: null }
+  if (!online) {
+    return {
+      ...base,
+      info: {},
+      model: '',
+      size: null,
+      displays: [],
+      battery: null,
+      displayId: null,
+      capabilities: deviceCapabilities({}),
+    }
+  }
 
   let info = valueOf('info')
   if (info === undefined) info = parseDeviceInfo({})
@@ -600,5 +612,6 @@ export async function deviceState(serial, options = {}) {
     displays,
     battery,
     displayId: pickDisplayId(displays, preferredDisplayId(config, target)),
+    capabilities: deviceCapabilities(info),
   }
 }

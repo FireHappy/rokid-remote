@@ -4,8 +4,12 @@
 //       /remote/mrc/viewer/status 与 /remote/mrc/viewer/offer 的透传。
 
 import assert from 'node:assert/strict'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { apply } from '../lib/index.js'
 import { freePort } from '../src/scrcpy/session.js'
@@ -104,14 +108,33 @@ test('MRC 播放页同源反代：HTML 改写 + status/offer 透传', async () =
   })
   await new Promise((resolve) => fake.listen(mrcPort, '127.0.0.1', resolve))
 
-  const saved = {
-    serial: process.env.ROKID_REMOTE_SERIAL,
-    mrcPort: process.env.ROKID_REMOTE_MRC_PORT,
-    adb: process.env.ROKID_REMOTE_ADB,
-  }
+  const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
+  const tmp = mkdtempSync(path.join(tmpdir(), 'rokid-mrc-viewer-'))
+  const fakeAdb = path.join(tmp, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${path.join(fixtures, 'fake-adb.mjs')}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const stateFile = path.join(tmp, 'state.json')
+  writeFileSync(stateFile, JSON.stringify({ port: null }))
+  const envKeys = [
+    'ROKID_REMOTE_SERIAL',
+    'ROKID_REMOTE_MRC_PORT',
+    'ROKID_REMOTE_ADB',
+    'ROKID_REMOTE_CONFIG',
+    'FAKE_ADB_STATE',
+    'FAKE_ADB_SERVER',
+    'FAKE_ADB_FORWARDS',
+    'FAKE_ADB_DEVICES',
+  ]
+  const saved = {}
+  for (const key of envKeys) saved[key] = process.env[key]
   process.env.ROKID_REMOTE_SERIAL = '127.0.0.1:5555'
   process.env.ROKID_REMOTE_MRC_PORT = String(mrcPort)
-  process.env.ROKID_REMOTE_ADB = '/bin/false'
+  process.env.ROKID_REMOTE_ADB = fakeAdb
+  process.env.ROKID_REMOTE_CONFIG = path.join(tmp, 'config.json')
+  process.env.FAKE_ADB_STATE = stateFile
+  process.env.FAKE_ADB_SERVER = path.join(fixtures, 'fake-server.mjs')
+  process.env.FAKE_ADB_FORWARDS = path.join(tmp, 'forwards.json')
+  process.env.FAKE_ADB_DEVICES = ['List of devices attached', '127.0.0.1:5555\tdevice', ''].join('\n')
 
   try {
     const { ctx, routes } = makeCtx()
@@ -155,10 +178,10 @@ test('MRC 播放页同源反代：HTML 改写 + status/offer 透传', async () =
     }
   } finally {
     for (const [key, value] of Object.entries(saved)) {
-      const name = key === 'serial' ? 'ROKID_REMOTE_SERIAL' : key === 'mrcPort' ? 'ROKID_REMOTE_MRC_PORT' : 'ROKID_REMOTE_ADB'
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
     }
+    rmSync(tmp, { recursive: true, force: true })
     await new Promise((resolve) => fake.close(resolve))
   }
 })
