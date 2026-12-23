@@ -3,7 +3,7 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.7.0] - 2026-12-23
 
 ### Changed
 - Rokid（支持 MRC）设备默认画面来源改为 MRC · Gray：没有显式选过来源时自动切到 MRC；普通设备仍默认 scrcpy（`defaultSourceFor` / `resolveSourceForDevice`）。
