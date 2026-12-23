@@ -22,6 +22,18 @@ function loadClient({ search = '', fetchImpl = null } = {}) {
       store.delete(key)
     },
   }
+  const localStore = new Map()
+  const localStorage = {
+    getItem(key) {
+      return localStore.has(key) ? localStore.get(key) : null
+    },
+    setItem(key, value) {
+      localStore.set(key, String(value))
+    },
+    removeItem(key) {
+      localStore.delete(key)
+    },
+  }
   const React = {
     createElement: () => null,
     useCallback: (fn) => fn,
@@ -41,7 +53,7 @@ function loadClient({ search = '', fetchImpl = null } = {}) {
     document: {},
     location: { search, protocol: 'http:', host: '127.0.0.1:45731' },
     sessionStorage,
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage,
     URLSearchParams,
     fetch: fetchImpl || (async () => ({ ok: true, status: 200, text: async () => '{}' })),
     console,
@@ -56,7 +68,7 @@ function loadClient({ search = '', fetchImpl = null } = {}) {
     if (name === 'react') return React
     return {}
   })
-  return { exports, store }
+  return { exports, store, localStore }
 }
 
 test('客户端多页签设备选择：按 sessionId/panelKey 作用域隔离存储，不互相覆盖', () => {
@@ -117,4 +129,30 @@ test('客户端会话配置：请求带 x-rokid-session，无面板作用域时�
   await exports.requestJson('/remote/display', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }, 'sess B')
   assert.equal(requests[1].init.headers['content-type'], 'application/json', '保留原有 headers')
   assert.equal(requests[1].init.headers['x-rokid-session'], 'sess%20B', '特殊字符编码进 header')
+})
+
+test('客户端「显示」来源：MRC 设备默认 mrc:gray，显式选择按设备 serial 记忆', () => {
+  const { exports, localStore } = loadClient({ search: '?panel=tab-src' })
+  // 没有显式选择：MRC 设备默认 mrc:gray，普通设备默认 scrcpy
+  assert.equal(exports.defaultSourceFor(true), 'mrc:gray')
+  assert.equal(exports.defaultSourceFor(false), 'scrcpy')
+  assert.equal(exports.resolveSourceForDevice('', true), 'mrc:gray')
+  assert.equal(exports.resolveSourceForDevice('', false), 'scrcpy')
+  // 显式选过的 MRC 策略保留；非 MRC 设备不采纳 mrc 来源
+  assert.equal(exports.resolveSourceForDevice('mrc:rgb', true), 'mrc:rgb')
+  assert.equal(exports.resolveSourceForDevice('mrc:gray', false), 'scrcpy')
+  // 显式 scrcpy display 保留；旧版遗留的裸 scrcpy 视为没选过 → MRC 设备回到默认 MRC
+  assert.equal(exports.resolveSourceForDevice('scrcpy:41', true), 'scrcpy:41')
+  assert.equal(exports.resolveSourceForDevice('scrcpy', true), 'mrc:gray')
+
+  // 按 session + serial 分开存，互不覆盖
+  exports.saveDeviceSource('sess-A', '192.168.3.102:5555', 'mrc:gray')
+  exports.saveDeviceSource('sess-A', 'phone-1', 'scrcpy:0')
+  assert.deepEqual(Object.assign({}, exports.readDeviceSources('sess-A')), {
+    '192.168.3.102:5555': 'mrc:gray',
+    'phone-1': 'scrcpy:0',
+  })
+  assert.deepEqual(Object.assign({}, exports.readDeviceSources('sess-B')), {})
+  assert.ok(localStore.has('rokid-remote:sources:sess-A'))
+  assert.equal(exports.sourcesStorageKey('sess-A'), 'rokid-remote:sources:sess-A')
 })

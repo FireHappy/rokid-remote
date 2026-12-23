@@ -3,6 +3,14 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed
+- Rokid（支持 MRC）设备默认画面来源改为 MRC · Gray：没有显式选过来源时自动切到 MRC；普通设备仍默认 scrcpy（`defaultSourceFor` / `resolveSourceForDevice`）。
+
+### Fixed
+- 「显示」来源选择没被缓存：首屏 `capabilities` 未到（`mrcSupported=false`）时旧 effect 会把已存的 `mrc:*` 重置成 `scrcpy` 并回写 localStorage；现在等设备状态到位且在线才评估，离线不下结论。来源选择改为按会话 + 设备 serial 记忆（`rokid-remote:sources:<session>`，旧会话级 key 首次迁移）；scrcpy 来源的下拉选中值改以服务端 `device.displayId`（`config.displays[serial]`）为准，切 Display 后立即刷新。
+
 ## [1.6.0] - 2026-12-23
 
 ### Added
