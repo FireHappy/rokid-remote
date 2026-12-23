@@ -9,6 +9,12 @@
 - DSH `rokid_remote` agent 工具（`lib/remote-tool.js` + `lib/index.js` 注册）：与 OpenCode 版同一套 action（`state / screenshot / tap / swipe / key / connect / refresh / display / scrcpy_status / scrcpy_stop / mrc_status / mrc_start / mrc_stop / bridge / bridge_connect / bridge_disconnect`），进程内复用已注册的 `/remote/*` 路由；截屏落盘临时目录返回路径。
 - 面板「显示」文字标签也做成可点击（与右侧下拉胶囊同一行为），并给按钮加 `type="button"`。
 
+### Changed
+- 面板性能（渲染主线程）：scrcpy HUD 改成 ref 收集 + 1s 周期、值变了才 setState（原来每 15 帧 set 一次）；MRC 角标 1s 更新一次；`/remote/state`、`/remote/mrc` 轮询结果与上次相同就跳过 setState（原来 2s 一次整面板重渲染）。
+- MRC 画面 canvas 改成按显示尺寸绘制（CSS×dpr，上限 2x，原来固定源尺寸 1920×1200），并缓存 2D 上下文 + `{alpha:false, desynchronized:true}`；角标仍显示源分辨率（截屏/录屏分辨率随显示尺寸）。
+- MRC 解码背压收紧：`decodeQueueSize > 3` 就丢 delta 并请求新 IDR（原 8）；解码输出用 rAF 合帧只画最新一帧（旧的直接 close）。
+- MRC 面板滚出视口/侧栏收起时停 WS 与解码（IntersectionObserver 兜底）；卸载/离开 DOM 时以 reason `hidden` 立即释放上游；`/remote/mrc` 增加 `viewers` 诊断字段（当前订阅 WS 数）。
+
 ### Fixed
 - adb 断线恢复后重连慢（投屏已恢复但面板长时间显示 SN — / 型号「设备」）：`/remote/state` 发现设备离线、MRC 上游建连成功时立即触发 adb 重连；watchdog 轮询 5s→2s、失败退避 5s/10s→2s/4s；getprop 空结果只缓存 2s 重试（不再钉 60s）；`POST /remote/refresh` 成功后清设备状态缓存。
 

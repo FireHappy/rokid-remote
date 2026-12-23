@@ -67,6 +67,12 @@ export class MrcHub {
     if (entry) this._requestKeyframe(entry)
   }
 
+  /** 当前订阅该设备的 viewer 数（诊断用：多个可见窗口各一条 WS / 残留连接） */
+  viewerCount(serial) {
+    const entry = this.entries.get(serial)
+    return entry ? entry.clients.size : 0
+  }
+
   /** 最后一个客户端离开后进入宽限期；期内有窗口回来则直接复用上游 */
   unsubscribe(serial, conn, reason = '') {
     const entry = this.entries.get(serial)
