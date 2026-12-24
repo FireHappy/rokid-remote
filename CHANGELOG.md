@@ -15,6 +15,7 @@
 - MRC 与 scrcpy 不再互斥：`startMrcStream` 起流（含幂等复用路径）不再调用 `hub.stop(serial)` 停同设备 scrcpy 会话，同一设备 IP 可在不同标签页同时开启 MRC 与 scrcpy（各自独立建流/订阅）。
 
 ### Fixed
+- SN 复制在 DSH/OpenCode 嵌入式 webview 点击有反馈但剪贴板为空：新增宿主路由 `POST /remote/clipboard {text}`（macOS `pbcopy` / Windows `clip` / Linux `wl-copy`/`xclip`，`ROKID_REMOTE_CLIPBOARD_CMD` 可覆盖），客户端复制 SN 并行走宿主剪贴板 + 浏览器 Clipboard API + 旧 execCommand 兜底，成功显示「已复制 SN」，失败显示具体原因。
 - 「显示」来源选择没被缓存：首屏 `capabilities` 未到（`mrcSupported=false`）时旧 effect 会把已存的 `mrc:*` 重置成 `scrcpy` 并回写 localStorage；现在等设备状态到位且在线才评估，离线不下结论。来源选择改为按会话 + 设备 serial 记忆（`rokid-remote:sources:<session>`，旧会话级 key 首次迁移）；scrcpy 来源的下拉选中值改以服务端 `device.displayId`（`config.displays[serial]`）为准，切 Display 后立即刷新。
 
 ## [1.6.0] - 2026-12-23
