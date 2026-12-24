@@ -3,10 +3,13 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.7.1] - 2026-12-24
 
 ### Changed
 - MRC 收帧 → 解码 → 绘制整体搬进 Web Worker + OffscreenCanvas：Worker 内自建 WS（`/remote/mrc/stream` 协议、presence/refresh/close reason 语义不变）、`VideoDecoder` 硬件解码、`drawImage` 到转移后的 OffscreenCanvas；主线程每秒只收一条 stats 更新角标，不再逐帧 `drawImage` / 改状态。`Worker`/`OffscreenCanvas` 不可用时自动回退原主线程解码路径；standby 改为覆盖层，隐藏/失焦/停止语义不变（`×` 隐藏立即释放、失焦 90s 宽限）。
+
+### Fixed
+- SN 复制在 DSH/OpenCode 嵌入式 webview 点击有反馈但剪贴板为空：新增宿主路由 `POST /remote/clipboard {text}`（macOS `pbcopy` / Windows `clip` / Linux `wl-copy`/`xclip`，`ROKID_REMOTE_CLIPBOARD_CMD` 可覆盖），客户端复制 SN 并行走宿主剪贴板 + 浏览器 Clipboard API + 旧 execCommand 兜底，成功显示「已复制 SN」，失败显示具体原因。
 
 ## [1.7.0] - 2026-12-23
 
@@ -15,7 +18,6 @@
 - MRC 与 scrcpy 不再互斥：`startMrcStream` 起流（含幂等复用路径）不再调用 `hub.stop(serial)` 停同设备 scrcpy 会话，同一设备 IP 可在不同标签页同时开启 MRC 与 scrcpy（各自独立建流/订阅）。
 
 ### Fixed
-- SN 复制在 DSH/OpenCode 嵌入式 webview 点击有反馈但剪贴板为空：新增宿主路由 `POST /remote/clipboard {text}`（macOS `pbcopy` / Windows `clip` / Linux `wl-copy`/`xclip`，`ROKID_REMOTE_CLIPBOARD_CMD` 可覆盖），客户端复制 SN 并行走宿主剪贴板 + 浏览器 Clipboard API + 旧 execCommand 兜底，成功显示「已复制 SN」，失败显示具体原因。
 - 「显示」来源选择没被缓存：首屏 `capabilities` 未到（`mrcSupported=false`）时旧 effect 会把已存的 `mrc:*` 重置成 `scrcpy` 并回写 localStorage；现在等设备状态到位且在线才评估，离线不下结论。来源选择改为按会话 + 设备 serial 记忆（`rokid-remote:sources:<session>`，旧会话级 key 首次迁移）；scrcpy 来源的下拉选中值改以服务端 `device.displayId`（`config.displays[serial]`）为准，切 Display 后立即刷新。
 
 ## [1.6.0] - 2026-12-23
