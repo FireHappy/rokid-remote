@@ -39,3 +39,4 @@
 | DEV-040 | P1 | 「显示」来源点了 SCRCPY 又自动切回 MRC | 2026-12-23 |
 | DEV-041 | P1 | 发版 v1.7.0（默认 MRC + 来源按设备缓存修复 + MRC/scrcpy 解互斥） | 2026-12-23 |
 | DEV-042 | P1 | MRC 收帧/解码/绘制移入 Worker（OffscreenCanvas） | 2026-12-23 |
+| DEV-043 | P1 | 发版 v1.7.1（MRC Worker 化 + SN 复制修复） | 2026-12-24 |
