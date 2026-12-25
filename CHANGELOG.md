@@ -3,10 +3,12 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.7.2] - 2026-12-25
 
 ### Fixed
 - MRC 本地网络权限失效导致所有客户端 `fetch failed`：独立 MRC 服务检测到 Node fetch `EHOSTUNREACH` 但系统 `curl` 可达时退出让其它健康宿主重新拉起（宿主退出时服务跟随退出）；宿主失败但 curl 可达时不再 spawn 坏服务，并将 `/remote/mrc` 状态委托给 `/__rokid-mrc/device-status`；全部进程失效时 `/remote/mrc` 返回 `local-network-permission` + `repairAvailable`，面板显示「一键修复连接」调用 `/remote/repair/local-network` 安全重启宿主/后台 service。
+- 多面板「显示」来源回弹 / MRC WS 重连闪烁：设备端 MRC 策略（Gray↔Rgb）同步切换来源时未写入来源存储，默认来源 effect 按旧值改回、与 tick 反复打架形成循环；现在同步持久化到会话+设备来源表与旧 key（`rememberDeviceSource`）。
+- 无设备（无 SN / 电量 / 系统信息）时仍显示一条 `SN —` 信息条：改为仅存在设备信息时才渲染该信息条。
 
 ## [1.7.1] - 2026-12-24
 
