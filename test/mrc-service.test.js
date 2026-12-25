@@ -1,6 +1,7 @@
 // Rokid Remote —— 独立 MRC 服务 / 宿主代理 / 抢占式租约集成测试
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import http from 'node:http'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -444,6 +445,71 @@ test('package: files 包含 standalone（独立 MRC 服务脚本随包发布）'
   const { readFileSync } = await import('node:fs')
   const pkg = JSON.parse(readFileSync(path.resolve(here, '..', 'package.json'), 'utf8'))
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('standalone'))
+})
+
+test('service: device-status 接口带 token 转发设备 /status；权限失效（fetch EHOSTUNREACH 但 curl 可达）触发回调', async () => {
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-mrc-devicestatus-'))
+  const device = http.createServer((req, res) => {
+    if (req.url === '/status') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ state: 'streaming', width: 1920, height: 1200, mediaGeneration: 7 }))
+      return
+    }
+    res.writeHead(404)
+    res.end('nope')
+  })
+  await new Promise((resolve) => device.listen(0, '127.0.0.1', resolve))
+  const deviceUrl = `http://127.0.0.1:${device.address().port}`
+  const upstreams = []
+  let blockedInfo = null
+  const service = await createMrcService({
+    port: 0,
+    runtimeDir,
+    log: () => {},
+    resolveBase: () => deviceUrl,
+    leaseCheckMs: 500,
+    onLocalNetworkBlocked: (info) => {
+      blockedInfo = info
+    },
+    createUpstream: () => {
+      const upstream = new FakeUpstream()
+      upstream.start = async () => {
+        throw Object.assign(new Error('fetch failed'), { cause: { code: 'EHOSTUNREACH' } })
+      }
+      upstreams.push(upstream)
+      return upstream
+    },
+  })
+  await service.listen()
+  let wsClient = null
+  try {
+    const unauth = await fetch(`${service.url}/__rokid-mrc/device-status?serial=192.0.2.10:5555`)
+    assert.equal(unauth.status, 401)
+    const auth = { 'x-rokid-mrc-token': service.token }
+    const ok = await fetch(`${service.url}/__rokid-mrc/device-status?serial=192.0.2.10:5555`, { headers: auth })
+    assert.equal(ok.status, 200)
+    const payload = await ok.json()
+    assert.equal(payload.ok, true)
+    assert.equal(payload.status.state, 'streaming')
+    assert.equal(payload.status.mediaGeneration, 7)
+
+    if (process.platform === 'darwin') {
+      wsClient = connectWs(
+        `${service.url.replace(/^http/, 'ws')}/remote/mrc/stream?serial=192.0.2.10:5555&visible=1&focused=1&clientId=net&token=${service.token}`,
+      )
+      await wsClient.open
+      await waitFor(() => blockedInfo !== null, 4000)
+      assert.equal(blockedInfo.base, deviceUrl)
+      assert.equal(blockedInfo.serial, 'ip:192.0.2.10')
+    }
+  } finally {
+    try {
+      wsClient?.ws?.close()
+    } catch {}
+    await service.close()
+    await new Promise((resolve) => device.close(resolve))
+    rmSync(runtimeDir, { recursive: true, force: true })
+  }
 })
 
 test('service-client: 按需拉起 detached 独立服务并复用（registry 发现）', async () => {

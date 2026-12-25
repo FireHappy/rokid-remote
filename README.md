@@ -43,6 +43,7 @@ GET  /remote/state?serial=         → { ok, device, bridge, adb }
                                     adb: watchdog 状态 { fails, state, restarts, lastError, lastAt }
 GET  /remote/screenshot?serial=    → image/png（兜底通道）
 POST /remote/clipboard  {text}     → 宿主进程 pbcopy/clip 写系统剪贴板（webview clipboard API 被拒时兜底）
+POST /remote/repair/local-network → 修复 macOS 本地网络权限失效（重启宿主/后台 service）
 POST /remote/tap        {x,y,normalized?,serial?}
 POST /remote/swipe      {from,to,durationMs}
 POST /remote/key        {keycode}

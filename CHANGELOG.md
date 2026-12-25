@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- MRC 本地网络权限失效导致所有客户端 `fetch failed`：独立 MRC 服务检测到 Node fetch `EHOSTUNREACH` 但系统 `curl` 可达时退出让其它健康宿主重新拉起（宿主退出时服务跟随退出）；宿主失败但 curl 可达时不再 spawn 坏服务，并将 `/remote/mrc` 状态委托给 `/__rokid-mrc/device-status`；全部进程失效时 `/remote/mrc` 返回 `local-network-permission` + `repairAvailable`，面板显示「一键修复连接」调用 `/remote/repair/local-network` 安全重启宿主/后台 service。
+
 ## [1.7.1] - 2026-12-24
 
 ### Changed

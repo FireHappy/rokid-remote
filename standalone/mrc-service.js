@@ -150,8 +150,15 @@ if (existingReg && existingReg.pid !== process.pid) {
 
 let service = null
 const preferred = Number(process.env.ROKID_REMOTE_MRC_SERVICE_PORT) || DEFAULT_MRC_SERVICE_PORT
+const createOptions = {
+  log,
+  onLocalNetworkBlocked: ({ serial }) => {
+    log(`local network permission blocked for ${serial}; exit for host failover`)
+    shutdown(0).catch(() => process.exit(0))
+  },
+}
 try {
-  service = await createMrcService({ port: preferred, log })
+  service = await createMrcService({ ...createOptions, port: preferred })
   await service.listen()
 } catch (error) {
   if (error && error.code === 'EADDRINUSE') {
@@ -162,7 +169,7 @@ try {
       process.exit(0)
     }
     log(`port ${preferred} busy, falling back to ephemeral port`)
-    service = await createMrcService({ port: 0, log })
+    service = await createMrcService({ ...createOptions, port: 0 })
     await service.listen()
   } else {
     releaseLock()
@@ -171,6 +178,19 @@ try {
 }
 
 log(`MRC service listening at ${service.url}`)
+
+// 宿主进程退出后不再保留孤立的 MRC 服务：旧进程的 macOS 本地网络权限会随宿主/App 失效，
+// 退出后由仍在运行的宿主重新拉起一个绑定当前权限上下文的新服务。
+const parentPid = Number(process.env.ROKID_REMOTE_MRC_PARENT_PID) || 0
+if (parentPid > 0) {
+  const parentTimer = setInterval(() => {
+    if (!pidAlive(parentPid)) {
+      log(`parent host pid=${parentPid} gone; exit`)
+      shutdown(0).catch(() => process.exit(0))
+    }
+  }, 2000)
+  if (typeof parentTimer.unref === 'function') parentTimer.unref()
+}
 
 let closing = false
 async function shutdown(code = 0) {

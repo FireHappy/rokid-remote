@@ -159,6 +159,7 @@ export async function ensureMrcService(opts = {}) {
         ...process.env,
         ROKID_REMOTE_CONFIG: process.env.ROKID_REMOTE_CONFIG || configPath(),
         ROKID_REMOTE_APP: process.env.ROKID_REMOTE_APP || appLabel(),
+        ROKID_REMOTE_MRC_PARENT_PID: String(process.pid),
       }
       if (!launchDetached(serviceScriptPath(), env, opts.log)) return null
       const deadline = Date.now() + Number(opts.spawnWaitMs ?? 5000)

@@ -40,3 +40,4 @@
 | DEV-041 | P1 | 发版 v1.7.0（默认 MRC + 来源按设备缓存修复 + MRC/scrcpy 解互斥） | 2026-12-23 |
 | DEV-042 | P1 | MRC 收帧/解码/绘制移入 Worker（OffscreenCanvas） | 2026-12-23 |
 | DEV-043 | P1 | 发版 v1.7.1（MRC Worker 化 + SN 复制修复） | 2026-12-24 |
+| DEV-044 | P1 | MRC 本地网络权限失效自愈（跨宿主 failover + 一键修复） | 2026-12-25 |

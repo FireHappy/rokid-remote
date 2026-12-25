@@ -22,6 +22,8 @@ export class MrcHub {
     this.createUpstream = opts.createUpstream ?? ((base) => new MrcUpstream({ base, log: this.log }))
     // 上游 WebRTC 建连成功时回调（宿主据此立刻踢 adb 重连：投屏走 HTTP，常比 adb 先恢复）
     this.onConnected = opts.onConnected ?? (() => {})
+    // 上游启动失败回调（服务用于识别 EHOSTUNREACH 是否为本地网络权限失效并触发 failover）
+    this.onStartError = opts.onStartError ?? (() => {})
     // 可选跨宿主抢占式租约（src/mrc/lease.js）：focused 覆盖抢流、失焦保留、隐藏/断开让出
     this.lease = opts.lease ?? null
     this.participant = opts.participant ?? { id: `mrc:${process.pid}`, app: 'local', pid: process.pid }
@@ -584,6 +586,11 @@ export class MrcHub {
       entry.upstream = null
       this._resetUpstreamCache(entry)
       this._broadcast(entry, JSON.stringify({ type: 'error', message: error instanceof Error ? error.message : String(error) }))
+      try {
+        this.onStartError(entry.serial, error)
+      } catch {
+        /* 回调失败不影响重试 */
+      }
       if (entry.clients.size) this._scheduleRetry(entry)
     } finally {
       if (entry.startRun === run) {

@@ -16,6 +16,7 @@ import path from 'node:path'
 import { configPath, deviceStreamKey, parseSerial } from '../device.js'
 import { upgradeToWebSocket } from '../ws.js'
 import { MrcHub } from './hub.js'
+import { isLocalNetworkBlockedError, probeUrlWithCurl } from './local-network.js'
 import { MrcLease } from './lease.js'
 
 export const MRC_SERVICE_NAME = 'rokid-remote-mrc-service'
@@ -185,6 +186,30 @@ export async function createMrcService(options = {}) {
       return ip ? `http://${ip}:${mrcPort}` : null
     })
 
+  // 本地网络权限失效检测：Node fetch 报 EHOSTUNREACH、但系统 curl 能访问同一设备 →
+  // 说明不是设备离线，而是当前服务进程失去了 macOS 本地网络权限；交给入口退出让其它宿主重新拉起。
+  let localNetworkProbeBusy = false
+  let localNetworkReported = false
+  const reportLocalNetworkBlocked = (serial, error) => {
+    if (!options.onLocalNetworkBlocked || localNetworkReported || localNetworkProbeBusy) return
+    if (!isLocalNetworkBlockedError(error)) return
+    const base = resolveBase(serial)
+    if (!base) return
+    localNetworkProbeBusy = true
+    probeUrlWithCurl(base + '/status', 1500)
+      .then((reachable) => {
+        if (!reachable) return
+        localNetworkReported = true
+        try {
+          options.onLocalNetworkBlocked({ serial, base, error })
+        } catch {
+          /* 回调失败不影响服务 */
+        }
+      })
+      .finally(() => {
+        localNetworkProbeBusy = false
+      })
+  }
   const hub = new MrcHub({
     log,
     resolveBase,
@@ -196,6 +221,7 @@ export async function createMrcService(options = {}) {
     retryMaxMs: options.retryMaxMs,
     keepaliveMs: options.keepaliveMs,
     onConnected: options.onConnected,
+    onStartError: (serial, error) => reportLocalNetworkBlocked(serial, error),
     createUpstream: options.createUpstream,
   })
 
@@ -254,6 +280,42 @@ export async function createMrcService(options = {}) {
     }
     if (pathname === '/__rokid-mrc/state' && (req.method === 'GET' || req.method === 'HEAD')) {
       return sendJson(res, 200, stateOf())
+    }
+    if (pathname === '/__rokid-mrc/device-status' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const serial = deviceStreamKey(urlObj.searchParams.get('serial') || '')
+      const base = serial ? resolveBase(serial) : null
+      if (!base) {
+        return sendJson(res, 404, { ok: false, error: { code: 'no-device-ip', message: '设备没有可用 IP' } })
+      }
+      try {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 1600)
+        if (typeof timer.unref === 'function') timer.unref()
+        let response
+        try {
+          response = await fetch(base + '/status', { signal: controller.signal })
+        } finally {
+          clearTimeout(timer)
+        }
+        if (!response.ok) {
+          return sendJson(res, 502, {
+            ok: false,
+            error: { code: 'device-status-http', message: 'status HTTP ' + response.status },
+          })
+        }
+        const status = await response.json().catch(() => ({}))
+        return sendJson(res, 200, { ok: true, serial, status })
+      } catch (error) {
+        const blocked = isLocalNetworkBlockedError(error)
+        if (blocked) reportLocalNetworkBlocked(serial, error)
+        return sendJson(res, 502, {
+          ok: false,
+          error: {
+            code: blocked ? 'local-network-blocked' : 'device-status-failed',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        })
+      }
     }
     if (pathname === '/__rokid-mrc/stop' && req.method === 'POST') {
       const body = await readJsonBody(req)
