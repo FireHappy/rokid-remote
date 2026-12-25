@@ -3,10 +3,10 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.9.0] - 2026-12-25
 
 ### Added
-- DSH 会话头 utilities 图标行入口：`lib/client.js` 在 `conversation.session.header.utilities` 注册「Rokid Remote」图标按钮（与会话面板/工作流/Logcat/工作台开关同一行），点击通过 better-sidebar `openTab` 打开或聚焦右侧栏 Rokid Remote 页签；两条右侧栏页签渲染路径（better-sidebar 原生适配 + 原生 `sidebar.right.pane.tab` 槽）上报 visible 驱动按钮选中态。
+- DSH 会话头 utilities 图标行入口：`lib/client.js` 在 `conversation.session.header.utilities` 注册「Rokid Remote」图标按钮（与会话面板/工作流/Logcat/工作台开关同一行），点击通过 better-sidebar `openTab` 打开或聚焦右侧栏 Rokid Remote 页签；两条右侧栏页签渲染路径（better-sidebar 原生适配 + 原生 `sidebar.right.pane.tab` 槽）上报 visible 驱动按钮选中态；按钮尺寸/间距与 awf/Logcat 对齐并随宿主 root font-size 缩放。
 - DSH 左侧栏入口：`lib/client.js` 通过宿主公开的 `sidebar.panellist` + `main` keyed slot 注册「Rokid Remote」图标与全局面板（复用现有面板，稳定全局 panelKey 避免重启丢会话配置，仅 macOS 桌面叠加窗口 chrome 顶部留白），原右侧栏页签（原生槽 + better-sidebar）保留不变；插件卸载时一并清理注册。
 
 ### Fixed
