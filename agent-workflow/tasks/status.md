@@ -35,8 +35,8 @@
 | dev | DEV-047 | P1 | scrcpy 独立服务 + active/standby 仲裁 + 修复跨宿主清理互杀 | 2026-12-25 |
 | dev | DEV-048 | P1 | 发版 v1.8.0（scrcpy 独立服务 + active/standby 仲裁 + adb/清理修复） | 2026-12-25 |
 | dev | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
+| dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 | dev | DEV-043 | P1 | 发版 v1.7.1（MRC Worker 化 + SN 复制修复） | 2026-12-24 |
-| dev | DEV-033 | P1 | MRC 独立本地服务 + 抢占式租约（跨宿主 DSH/OpenCode 统一仲裁） | 2026-12-23：第三轮最终复审 PASS；根测试 124/124、opencode 33/33、awf verify PASS、check_workflow 通过，归档 |
 
-*最后更新：2026-12-25 21:22*
+*最后更新：2026-12-25 21:29*
 <!-- awf:status:end -->

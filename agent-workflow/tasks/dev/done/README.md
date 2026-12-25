@@ -46,3 +46,4 @@
 | DEV-047 | P1 | scrcpy 独立服务 + active/standby 仲裁 + 修复跨宿主清理互杀 | 2026-12-25 |
 | DEV-048 | P1 | 发版 v1.8.0（scrcpy 独立服务 + active/standby 仲裁 + adb/清理修复） | 2026-12-25 |
 | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
+| DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |

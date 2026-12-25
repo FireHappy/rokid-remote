@@ -31,7 +31,7 @@
 | MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（presence 仲裁 + 可选抢占租约：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连）、`service.js` / `service-client.js` / `lease.js`（独立 MRC 服务、宿主流代理与占有率租约） |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包；HTTP 流与 MRC 流/控制共用 |
 | 控制通道 | `src/bridge.js` + `src/ws.js` | 桥协议校验、`adb forward` 通道、探活/状态；错误区分 `bridge-no-listener / bridge-timeout / bridge-unreachable` |
-| 客户端 | `lib/client.js` | 右侧边栏页签（手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
+| 客户端 | `lib/client.js` | 右侧边栏页签 + DSH 左侧栏全局面板入口（`sidebar.panellist` + `main`，手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
 | 工具 | `lib/remote-tool.js` | `rokid_remote` agent 工具（校验/错误映射/截屏落盘），由 `lib/index.js` 进程内调用 `/remote/*` 路由实现 |
 | 命令中心 | `plugins/command-center/` | 独立插件：命令注册表、侧栏运行、`rokid_remote_command` 工具 |
 | 独立 Web | `standalone/` | 最小 cordis shim + 本机 HTTP 服务：复用 `lib/index.js` 的 `/remote/*` 路由，浏览器直开面板 |

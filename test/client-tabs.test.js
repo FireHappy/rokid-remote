@@ -35,7 +35,7 @@ function loadClient({ search = '', fetchImpl = null } = {}) {
     },
   }
   const React = {
-    createElement: () => null,
+    createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
     useCallback: (fn) => fn,
     useEffect: () => {},
     useRef: (value) => ({ current: value }),
@@ -213,4 +213,85 @@ test('客户端「显示」来源同步：设备端真相同步后持久化，�
   exports.rememberDeviceSource(session, serial, 'mrc:rgb', legacy)
   assert.equal(exports.resolveDeviceSource(session, serial, true, legacy), 'mrc:rgb', '同步后默认 effect 不再改回旧 Gray')
   assert.equal(exports.readDeviceSources(session)[serial], 'mrc:rgb')
+})
+
+
+test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全局面板，保留右侧栏 tab 并在 dispose 清理', () => {
+  const { exports } = loadClient({ search: '?panel=left-rail' })
+  const registrations = []
+  const cleanups = []
+  const betterTabs = []
+  const ctx = {
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+      return dispose
+    },
+    inject(_deps, cb) {
+      cb({
+        get: (name) =>
+          name === 'betterSidebar'
+            ? {
+                registerTab(options) {
+                  betterTabs.push(options)
+                  return () => {
+                    const index = betterTabs.indexOf(options)
+                    if (index >= 0) betterTabs.splice(index, 1)
+                  }
+                },
+              }
+            : undefined,
+      })
+      return () => {}
+    },
+    slots: {
+      inject(_name, cb) {
+        const dispose = cb()
+        return () => {
+          if (typeof dispose === 'function') dispose()
+        }
+      },
+      register(options, component) {
+        const registration = { options, component }
+        registrations.push(registration)
+        return () => {
+          const index = registrations.indexOf(registration)
+          if (index >= 0) registrations.splice(index, 1)
+        }
+      },
+    },
+  }
+  exports.apply(ctx)
+
+  const left = registrations.find((item) => item.options.name === 'sidebar.panellist')
+  assert.ok(left, '应注册 DSH 左侧栏面板入口 sidebar.panellist')
+  assert.equal(left.options.id, 'rokid-remote')
+  assert.equal(left.options.label, 'Rokid Remote')
+  assert.equal(left.options.order, 20)
+  assert.equal(typeof left.component, 'function')
+  const iconVNode = left.component({ size: 18, active: true })
+  assert.ok(iconVNode && iconVNode.props && iconVNode.props.size === 18, '图标组件接收宿主传入的 size')
+
+  const main = registrations.find((item) => item.options.name === 'main' && item.options.key === 'rokid-remote')
+  assert.ok(main, '应注册 main keyed 全局面板（与左侧栏 id 对应）')
+  assert.equal(typeof main.component, 'function')
+  // 真实 main 是 root scope，不传 sessionId；面板需靠稳定 panelKey 保持会话配置
+  const mainVNode = main.component({})
+  assert.equal(mainVNode.type, 'div', 'main 面板外层应渲染容器')
+  const outerChildren = mainVNode.props.children
+  const inner = Array.isArray(outerChildren) ? outerChildren[0] : outerChildren
+  const innerChildren = inner && inner.props && inner.props.children
+  const panelVNode = Array.isArray(innerChildren) ? innerChildren[0] : innerChildren
+  assert.ok(panelVNode && panelVNode.props, 'main 面板内部应渲染 RokidRemotePanel')
+  assert.equal(panelVNode.props.panelKey, 'rokid-remote-main', '全局面板应使用稳定 panelKey 而非随机 tab 会话')
+  assert.equal(panelVNode.props.sessionId, '')
+
+  // 保留原右侧栏原生 tab / betterSidebar / 标题槽注册
+  assert.ok(registrations.some((item) => item.options.name === 'sidebar.right.pane.tab' && item.options.key === 'rokid-remote'))
+  assert.ok(registrations.some((item) => item.options.name === 'sidebar.right.pane.tab.title' && item.options.key === 'rokid-remote'))
+  assert.equal(betterTabs.length, 1, 'better-sidebar 接管时仍应注册右侧页签')
+  assert.equal(betterTabs[0].id, 'rokid-remote')
+
+  for (const dispose of cleanups) dispose()
+  assert.equal(registrations.length, 0, '插件卸载应清理所有 slot 注册')
 })
