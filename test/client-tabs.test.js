@@ -9,7 +9,7 @@ import vm from 'node:vm'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const clientSource = readFileSync(path.resolve(here, '..', 'lib', 'client.js'), 'utf8')
 
-function loadClient({ search = '', fetchImpl = null } = {}) {
+function loadClient({ search = '', fetchImpl = null, rootFontSize = null } = {}) {
   const store = new Map()
   const sessionStorage = {
     getItem(key) {
@@ -49,8 +49,11 @@ function loadClient({ search = '', fetchImpl = null } = {}) {
           spec = loaded
         },
       },
+      ...(rootFontSize === null
+        ? {}
+        : { getComputedStyle: () => ({ fontSize: `${rootFontSize}px` }) }),
     },
-    document: {},
+    document: rootFontSize === null ? {} : { documentElement: {} },
     location: { search, protocol: 'http:', host: '127.0.0.1:45731' },
     sessionStorage,
     localStorage,
@@ -228,7 +231,7 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
       return dispose
     },
     inject(_deps, cb) {
-      cb({
+      const dispose = cb({
         get: (name) =>
           name === 'betterSidebar'
             ? {
@@ -242,7 +245,9 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
               }
             : undefined,
       })
-      return () => {}
+      return () => {
+        if (typeof dispose === 'function') dispose()
+      }
     },
     slots: {
       inject(_name, cb) {
@@ -294,4 +299,104 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
 
   for (const dispose of cleanups) dispose()
   assert.equal(registrations.length, 0, '插件卸载应清理所有 slot 注册')
+})
+
+test('客户端 DSH 会话头 utilities 入口：注册图标按钮，点击打开右侧栏 Rokid Remote 页签并上报可见态', () => {
+  // 真实 DSH root font-size=16px（缩放 16/14≈1.14）：按钮 27px、左距 5px、圆角 7px、图标 16px
+  const { exports } = loadClient({ search: '?panel=header-entry', rootFontSize: 16 })
+  const registrations = []
+  const cleanups = []
+  const betterTabs = []
+  const opened = []
+  const ctx = {
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+      return dispose
+    },
+    inject(_deps, cb) {
+      const dispose = cb({
+        get: (name) =>
+          name === 'betterSidebar'
+            ? {
+                registerTab(options) {
+                  betterTabs.push(options)
+                  return () => {
+                    const index = betterTabs.indexOf(options)
+                    if (index >= 0) betterTabs.splice(index, 1)
+                  }
+                },
+                openTab(seed, scope) {
+                  opened.push({ seed, scope })
+                },
+              }
+            : undefined,
+      })
+      return () => {
+        if (typeof dispose === 'function') dispose()
+      }
+    },
+    slots: {
+      inject(_name, cb) {
+        const dispose = cb()
+        return () => {
+          if (typeof dispose === 'function') dispose()
+        }
+      },
+      register(options, component) {
+        const registration = { options, component }
+        registrations.push(registration)
+        return () => {
+          const index = registrations.indexOf(registration)
+          if (index >= 0) registrations.splice(index, 1)
+        }
+      },
+    },
+  }
+  exports.apply(ctx)
+
+  const header = registrations.find((item) => item.options.name === 'conversation.session.header.utilities')
+  assert.ok(header, '应在会话头 utilities 行注册入口按钮')
+  assert.equal(header.options.id, 'rokid-remote-header')
+  assert.equal(header.options.priority, 3)
+  assert.deepEqual(Object.assign({}, header.options.inject('sess-header')), { sessionId: 'sess-header' })
+  assert.equal(typeof header.component, 'function')
+
+  const configured = header.options.inject('sess-header')
+  const wrapperVNode = header.component(configured)
+  const buttonVNode = wrapperVNode.type(wrapperVNode.props)
+  assert.equal(buttonVNode.type, 'button')
+  assert.match(buttonVNode.props.title, /Rokid Remote/)
+  assert.match(buttonVNode.props['aria-label'], /Rokid Remote/)
+  assert.equal(buttonVNode.props['data-rokid-header-button'], 'true')
+  assert.equal(buttonVNode.props['aria-pressed'], 'false')
+  assert.equal(buttonVNode.props.style.width, 27, '按钮尺寸随宿主 font-size 缩放，与 awf/logcat 一致')
+  assert.equal(buttonVNode.props.style.height, 27)
+  assert.equal(buttonVNode.props.style.marginLeft, 5, '保持与会话头其它按钮一致的左间距')
+  assert.equal(buttonVNode.props.style.borderRadius, 7)
+  const iconVNode = Array.isArray(buttonVNode.props.children) ? buttonVNode.props.children[0] : buttonVNode.props.children
+  const svgVNode = iconVNode.type(iconVNode.props)
+  assert.equal(svgVNode.type, 'svg', '应复用 TabIcon 图标')
+  assert.equal(svgVNode.props.width, 16)
+
+  buttonVNode.props.onClick()
+  assert.equal(opened.length, 1, '点击应通过 better.openTab 打开右侧栏页签')
+  assert.deepEqual(Object.assign({}, opened[0].seed), { type: 'rokid-remote' })
+  assert.deepEqual(Object.assign({}, opened[0].scope), { sessionId: 'sess-header' })
+
+  // better-sidebar 与原生槽两条渲染路径都把 visible/tabSessionId 传给面板以上报选中态
+  assert.equal(betterTabs.length, 1)
+  const betterVNode = betterTabs[0].component({ scope: { sessionId: 'sess-header' }, visible: true })
+  assert.equal(betterVNode.props.sessionId, 'sess-header')
+  assert.equal(betterVNode.props.tabSessionId, 'sess-header')
+  assert.equal(betterVNode.props.visible, true)
+  const native = registrations.find((item) => item.options.name === 'sidebar.right.pane.tab' && item.options.key === 'rokid-remote')
+  const nativeVNode = native.component({ sessionId: 'sess-header', useTabInfo: () => ({ tab: { visible: false } }) })
+  assert.equal(nativeVNode.props.sessionId, 'sess-header')
+  assert.equal(nativeVNode.props.tabSessionId, 'sess-header')
+  assert.equal(nativeVNode.props.visible, false)
+
+  for (const dispose of cleanups) dispose()
+  assert.equal(registrations.length, 0, '插件卸载应清理所有 slot 注册（含会话头入口）')
+  assert.equal(betterTabs.length, 0, '插件卸载应注销 betterSidebar tab')
 })
