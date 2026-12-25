@@ -38,5 +38,5 @@
 | dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 | dev | DEV-051 | P1 | 会话头 utilities 图标行缺少 Rokid Remote 入口（DEV-050 目标面误判） | 2026-12-25 |
 
-*最后更新：2026-12-25 22:03*
+*最后更新：2026-12-25 22:05*
 <!-- awf:status:end -->
