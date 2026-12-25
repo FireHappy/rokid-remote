@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- adb watchdog 在配置的设备长期不可达时会反复 `kill-server/start-server`，把其它在线 transport（含刚连上的新设备）一起踢掉；现在只有没有任何其它在线设备时才重启 adb server。
+
 ## [1.7.2] - 2026-12-25
 
 ### Fixed

@@ -31,12 +31,12 @@
 |--------|--------|--------|------|----------|
 | dev | DEV-044 | P1 | MRC 本地网络权限失效自愈（跨宿主 failover + 一键修复） | 2026-12-25 |
 | dev | DEV-045 | P1 | 发版 v1.7.2（本地网络自愈 + 面板修复） | 2026-12-25 |
+| dev | DEV-046 | P1 | adb watchdog 重启 adb server 时不再踢掉其它在线设备 | 2026-12-25 |
 | dev | DEV-043 | P1 | 发版 v1.7.1（MRC Worker 化 + SN 复制修复） | 2026-12-24 |
 | dev | DEV-033 | P1 | MRC 独立本地服务 + 抢占式租约（跨宿主 DSH/OpenCode 统一仲裁） | 2026-12-23：第三轮最终复审 PASS；根测试 124/124、opencode 33/33、awf verify PASS、check_workflow 通过，归档 |
 | dev | DEV-035 | P1 | Rokid Remote 配置跟随会话（每会话独立设备/Display/来源/桥配置） | 2026-12-23：最终复审 PASS；根测试 135/135、opencode 33/33、awf verify PASS、check_workflow 通过，归档 |
 | dev | DEV-034 | P1 | 多页签独立设备选择 + 同设备唯一流（IP/SN 规范 key） | 2026-12-23：复核 PASS；根测试 135/135、opencode 33/33、awf verify PASS、check_workflow 通过，归档 |
 | dev | DEV-036 | P1 | OpenCode 面板会话隔离：内嵌页 URL 携带 OpenCode 会话 ID | 2026-12-23：awf verify PASS（opencode 35/35、根 135/135、check_workflow 通过），归档 |
-| dev | DEV-013 | P2 | MRC 多窗口共享（宿主汇聚：WebRTC 上游 → Annex-B → 本地 WS 扇出） | 2026-12-23 |
 
-*最后更新：2026-12-25 19:33*
+*最后更新：2026-12-25 19:46*
 <!-- awf:status:end -->
