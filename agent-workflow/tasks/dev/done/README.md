@@ -45,3 +45,4 @@
 | DEV-046 | P1 | adb watchdog 重启 adb server 时不再踢掉其它在线设备 | 2026-12-25 |
 | DEV-047 | P1 | scrcpy 独立服务 + active/standby 仲裁 + 修复跨宿主清理互杀 | 2026-12-25 |
 | DEV-048 | P1 | 发版 v1.8.0（scrcpy 独立服务 + active/standby 仲裁 + adb/清理修复） | 2026-12-25 |
+| DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |

@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- scrcpy 画面正常出帧但面板一直显示「流断开，点此重连」：`VideoDecoder` error 后进入 error/重建态，后续关键帧重建解码器并恢复画面时没有任何路径把 mode 恢复为 live 或清空错误提示；现在仅当前解码器在正常播放态输出首帧时自动回到 live 并清空提示（迟到/旧解码器帧与 evicted/ended/standby/error 状态不会被覆盖），queueGuard 重建提示也会在新解码器出帧后清除，`__rokidForceDecoderError` 改为走真实 decoder error 路径，新增 headless 状态机回归测试。
+
 ## [1.8.0] - 2026-12-25
 
 ### Added
