@@ -38,5 +38,5 @@
 | dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 | dev | DEV-043 | P1 | 发版 v1.7.1（MRC Worker 化 + SN 复制修复） | 2026-12-24 |
 
-*最后更新：2026-12-25 21:29*
+*最后更新：2026-12-25 21:31*
 <!-- awf:status:end -->
