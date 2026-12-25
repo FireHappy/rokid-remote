@@ -19,7 +19,7 @@
 
 | 目录 | 用途 | 是否生成 |
 |------|------|----------|
-| `workflows/` | 如何执行某类任务 | 手工维护 |
+| `skills/` | 如何执行某类任务与项目本地覆盖 | 全局技能库或项目本地维护 |
 | `tasks/` | 持久化任务状态（唯一事实来源） | 部分生成 |
 | `memory/cache/` | 临时证据与中间结论 | 手工 |
 | `memory/history/` | 长期归档 | 手工 |
@@ -36,15 +36,10 @@
 每次对话开始：
 
 1. 读 `tasks/status.md`
-2. 判断任务类型，只加载一个流程：
-   - 功能开发 → `workflows/dev.md`
-   - 问题排查 → `workflows/debug.md`
-   - 文档撰写 → `workflows/docs.md`
-   - 开发完成待审 → `workflows/review.md`
-   - 跨项目派发 → `workflows/cross-project.md`
-   - 发版 / 版本号 / tag / CHANGELOG → `workflows/release.md`
-3. 有进行中任务则读对应 `tasks/<type>/current.md`
-4. 判断下一动作：恢复自己的任务 → 认领无 Owner 的高优先级任务 → 提议开始最优先待办
+2. 在第一次修改文件、运行有副作用的命令或创建外部产物前，按共享契约完成 `direct`、`light`、`full` 路由判断，并记录 `awf route`
+3. 完整任务按 `whenToUse` 加载一个匹配技能，流程细节以技能和 `agent-workflow-scaffold/references/workflow-contract.md` 为准
+4. 有进行中任务则读对应 `tasks/<type>/current/` 文件
+5. 判断下一动作：恢复自己的任务 → 认领无 Owner 的高优先级任务 → 提议开始最优先待办
 
 **不要**在启动时同时加载所有流程文件。
 
@@ -52,7 +47,7 @@
 
 ## 任务模型
 
-工作流类型：`dev`（功能/重构/优化）、`debug`（异常排查）、`docs`（文档/分析）、`review`（dev 的审查子流程）。`cross-project` 与 `release` 是流程文件，不新增任务类型；`cross-project` 任务仍落在目标项目的 `dev` / `debug` / `docs`，`release` 发版本身按 `dev` 认领（见 `workflows/release.md`）。
+工作流类型：`dev`（功能/重构/优化）、`debug`（异常排查）、`docs`（文档/分析）、`review`（dev 的审查子流程）。`cross-project` 与 `release` 不新增任务类型。跨项目任务仍落在目标项目的 `dev` / `debug` / `docs`，发版任务按 `dev` 认领并加载 `release/SKILL.md`。
 
 状态：`active`（执行中）、`blocked`（阻塞）、`review`（待审）、`verify`（待构建/测试/人工验证）、`handoff`（等待接手）。
 
@@ -171,7 +166,7 @@
 5. 子任务先 `verify/review`，再由主任务 Owner 合流归档
 6. 实现与复核尽量由不同会话/角色承担；复核必须独立重跑验证命令，不接受只读自述
 
-> 任务路由先判目标仓库：目标仓库 == 当前工作区时，小任务单会话、**可并行拆分才用团队**（三轨流程见 kit 的 `skills/dev/TEAM-FLOW.md`）；目标仓库 ≠ 当前工作区时默认 `awf-dispatch` 派到目标项目自己的工作区会话，**团队不承载跨仓库任务**。本模板不绑定具体 harness。
+> 任务路由先判目标仓库：目标仓库 == 当前工作区时，小任务单会话、**可并行拆分才用团队**（三轨流程见 kit 的 `skills/team-flow/SKILL.md`）；目标仓库 ≠ 当前工作区时由 `agent-dispatch` 技能派到目标项目自己的 Worker 会话（无 Worker 时用一次性 CLI），**团队不承载跨仓库任务**。本模板不绑定具体 harness。
 
 ---
 
@@ -184,7 +179,7 @@
 3. 目标没有未提交改动 / 其他 active 任务
 4. 目标工作区可创建会话
 
-全过时优先在**目标工作区的会话**中执行，不要默认无人值守（后台）执行；详细流程见 `workflows/cross-project.md`。若当前 harness 提供派发工具，可用 `~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch <别名|目录> <任务文件>` 自动检查并创建会话；否则按 `workflows/cross-project.md` 手动派发。
+全过时优先在**目标工作区的会话**中执行，不要默认无人值守（后台）执行；详细流程见 `agent-dispatch/SKILL.md`。用 `~/.agents/skills/agent-dispatch/scripts/awf-peer list --project <目标目录>` 找到目标项目 Worker 会话，再 `send --worker <名称>` 派发；没有常驻 Worker 时用同目录 `claude-run` / `codex-run -C <目标目录>` 一次性执行。
 
 跨仓库写入一律经派发完成：**团队不承载跨仓库任务**——成员会话工作区 = 建队方工作区，直接改目标仓库会越权或撞目标门禁；需要团队时只用于「拆票据 + 每目标一个成员派发等待 + 汇总回执」。
 
@@ -228,6 +223,16 @@
 
 ---
 
+## 入库策略（本机私有 ≠ 不启用）
+
+工作流是否纳入 git 由项目决定，**不影响是否启用**：
+
+- 默认（共享仓库）：`agent-workflow/`、`AGENTS.md`、`CLAUDE.md` 随项目入库。
+- 本机私有（团队共享仓库不放私有工作流）：`awf init ... --gitignore` 或 `awf gitignore` 把上述路径写进 `.gitignore`。此时仅表示**不入 git、不上传**，工作流**照常启用**——任务账本、状态机、`awf check/status/bootstrap/log/verify` 与跨项目派发都照常可用。
+- 不要把「写入 .gitignore」理解为「本仓库不启用工作流」；据此绕过任务账本属于流程违规。
+
+---
+
 ## 新项目接入
 
 ```sh
@@ -243,4 +248,4 @@
 /path/to/awf-kit/bin/awf upgrade <项目目录> --dry-run   # 只预览变更/保留
 ```
 
-`awf upgrade` 覆盖框架文件（templates/AGENTS.md.tmpl、README.md、check_workflow.sh 入口等骨架文件；派发实现只在 cross-project-dispatch 技能），**保留** `project.yaml`、`tasks/**`（账本历史）、`memory/**`、`agent-workflow/skills/**` 与 AGENTS.md 区块外内容；旧账本格式问题（归档块缺「状态」、旧英文表头 `| Status |`）由 `check` 输出修复指引。步骤与验收见 kit 的 `skills/release/UPGRADE.md`。
+`awf upgrade` 覆盖框架文件（templates/AGENTS.md.tmpl、README.md、check_workflow.sh 入口等骨架文件；派发实现只在 agent-dispatch 技能），**保留** `project.yaml`、`tasks/**`（账本历史）、`memory/**`、`agent-workflow/skills/**` 与 AGENTS.md 区块外内容；旧账本格式问题（归档块缺「状态」、旧英文表头 `| Status |`）由 `check` 输出修复指引。步骤与验收见 kit 的 `skills/upgrade/SKILL.md`。
