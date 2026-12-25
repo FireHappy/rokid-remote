@@ -214,6 +214,9 @@ export class ScrcpySession extends EventEmitter {
         ? options.keyFrameInterval
         : 1
     this.log = options.log || (() => {})
+    // 兼容旧行为保留开关，但默认关闭：设备端 jar / forward 可能正被另一个宿主使用，
+    // 启动时无条件清理会把别人的会话一起杀掉（多宿主互相踢断的根因）。单上游由 hub 租约保证。
+    this.cleanupStale = options.cleanupStale === true
 
     this.scid = null
     this.port = null
@@ -358,40 +361,38 @@ export class ScrcpySession extends EventEmitter {
 
     const adb = (...args) => run(this.adbBin, ['-s', this.serial, ...args])
 
-    // 宿主崩溃/被杀时 stop() 没机会跑，设备上会残留 app_process 在后台空转编码
-    // （实测见过两个 server 同时 60fps，白烧 CPU、把画面拖慢）。新会话起来前先清一遍。
-    try {
-      const stale = String(
-        await adb(
-          'shell',
-          // 注意：取第 1 列 PID。取第 2 列会拿到 "sh"/"app_process" 这类参数名，
-          // 过滤数字后什么也不剩 → 清理永远静默失效（2026-12-04 实测设备上堆了 3 个 server）。
-          "ps -A -o PID,ARGS 2>/dev/null | grep 'com.genymobile.scrcpy.Server' | grep -v grep | awk '{print $1}'",
-        ),
-      )
-        .split(/\s+/)
-        .filter((item) => /^\d+$/.test(item))
-      if (stale.length) {
-        this.log(`清理残留 scrcpy server：${stale.join(',')}`)
-        await adb('shell', `kill -9 ${stale.join(' ')}`).catch(() => {})
+    // 仅显式启用时才清理设备端残留（默认关闭）：设备上可能同时有别的宿主/旧会话在用
+    // scrcpy server 或 forward，无条件 kill -9 / forward --remove 会造成跨宿主互杀。
+    // 全局单上游由服务/抢占式租约保证；正常会话 stop() 只清理自己的资源。
+    if (this.cleanupStale) {
+      try {
+        const stale = String(
+          await adb(
+            'shell',
+            "ps -A -o PID,ARGS 2>/dev/null | grep 'com.genymobile.scrcpy.Server' | grep -v grep | awk '{print $1}'",
+          ),
+        )
+          .split(/\s+/)
+          .filter((item) => /^\d+$/.test(item))
+        if (stale.length) {
+          this.log(`清理残留 scrcpy server：${stale.join(',')}`)
+          await adb('shell', `kill -9 ${stale.join(' ')}`).catch(() => {})
+        }
+      } catch {
+        /* 清理是尽力而为 */
       }
-    } catch {
-      /* 清理是尽力而为 */
-    }
-
-    // 宿主崩溃还会留下 adb 模式的 forward（localabstract:scrcpy_*），一并清掉；
-    // 只动 scrcpy 自己的转发，不碰 47654 桥。
-    try {
-      const forwardList = String(await adb('forward', '--list'))
-      for (const line of forwardList.split('\n')) {
-        const parts = line.trim().split(/\s+/)
-        if (parts.length < 3) continue
-        if (!parts[1].startsWith('tcp:') || !parts[2].startsWith('localabstract:scrcpy_')) continue
-        this.log(`清理残留 forward：${parts[1]}`)
-        await adb('forward', '--remove', parts[1]).catch(() => {})
+      try {
+        const forwardList = String(await adb('forward', '--list'))
+        for (const line of forwardList.split('\n')) {
+          const parts = line.trim().split(/\s+/)
+          if (parts.length < 3) continue
+          if (!parts[1].startsWith('tcp:') || !parts[2].startsWith('localabstract:scrcpy_')) continue
+          this.log(`清理残留 forward：${parts[1]}`)
+          await adb('forward', '--remove', parts[1]).catch(() => {})
+        }
+      } catch {
+        /* 清理是尽力而为 */
       }
-    } catch {
-      /* 清理是尽力而为 */
     }
 
     // 原子推送：先写临时文件再 mv。直接覆盖目标文件会 truncate+write，
@@ -406,10 +407,13 @@ export class ScrcpySession extends EventEmitter {
       throw error
     }
     this.remoteJar = remoteJar
-    // 顺手清掉历史命名（按 scid 的旧文件）与其它版本残留：不阻塞启动，失败也无所谓。
-    adb('shell', `find /data/local/tmp -maxdepth 1 -name 'scrcpy-server-*' ! -name 'scrcpy-server-${this.serverVersion}' -delete`)
-      .then(() => {})
-      .catch(() => {})
+    // 历史命名/其它版本 jar 不再无条件删除：可能正被其它宿主/版本的会话使用。
+    // 固定文件名最多残留一个，下次 push 原子覆盖即可；仅在显式 cleanupStale 时才清理。
+    if (this.cleanupStale) {
+      adb('shell', `find /data/local/tmp -maxdepth 1 -name 'scrcpy-server-*' ! -name 'scrcpy-server-${this.serverVersion}' -delete`)
+        .then(() => {})
+        .catch(() => {})
+    }
 
     if (this.transport !== 'direct') {
       await adb('forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`)
@@ -715,11 +719,9 @@ export class ScrcpySession extends EventEmitter {
     if (this.port) {
       await run(this.adbBin, ['-s', this.serial, 'forward', '--remove', `tcp:${this.port}`]).catch(() => {})
     }
-    // cleanup=false 时 server 不会自己删 jar：会话结束就清掉，别让 /data/local/tmp 越堆越多
-    if (this.remoteJar) {
-      await run(this.adbBin, ['-s', this.serial, 'shell', 'rm', '-f', this.remoteJar]).catch(() => {})
-      this.remoteJar = null
-    }
+    // 固定文件名 jar 是设备级共享资源（别的宿主/版本/重连会话可能正在用），
+    // 会话结束不再 rm；下次 push 原子覆盖，避免停旧会话时删掉新会话刚 push 的 jar。
+    this.remoteJar = null
     await Promise.all(closes).catch(() => {})
   }
 

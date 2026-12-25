@@ -111,9 +111,11 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
     ROKID_REMOTE_ADB: process.env.ROKID_REMOTE_ADB,
     ROKID_REMOTE_CONFIG: process.env.ROKID_REMOTE_CONFIG,
     ROKID_REMOTE_SERIAL: process.env.ROKID_REMOTE_SERIAL,
+    ROKID_REMOTE_SCRCPY_SERVICE: process.env.ROKID_REMOTE_SCRCPY_SERVICE,
   }
   process.env.ROKID_REMOTE_ADB = fakeAdb
   process.env.ROKID_REMOTE_CONFIG = configFile
+  process.env.ROKID_REMOTE_SCRCPY_SERVICE = '0'
   delete process.env.ROKID_REMOTE_SERIAL
   process.env.FAKE_ADB_STATE = stateFile
   process.env.FAKE_ADB_SERVER = path.join(here, 'fixtures', 'fake-server.mjs')
@@ -350,6 +352,7 @@ test('插件路由接线：REST + /remote/stream 全链路（假 adb）', async 
       'ROKID_REMOTE_ADB',
       'ROKID_REMOTE_CONFIG',
       'ROKID_REMOTE_SERIAL',
+      'ROKID_REMOTE_SCRCPY_SERVICE',
       'ROKID_REMOTE_SCRCPY_LOGS',
       'FAKE_ADB_STATE',
       'FAKE_ADB_SERVER',

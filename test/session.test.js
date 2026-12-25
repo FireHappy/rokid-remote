@@ -145,19 +145,27 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
 
   assert.equal(session.state.running, false)
 
-  // 会话结束要清掉设备端 jar（cleanup=false 时 server 自己不删，否则 /data/local/tmp 越堆越多）
+  // 固定文件名 jar 是设备级共享资源，正常 stop 不得删除（可能被另一个宿主/重连会话使用）
   const allArgs = readFileSync(argvFile, 'utf8')
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line))
-  assert.ok(
+  assert.equal(
     allArgs.some(
       (args) =>
         args.includes('shell') &&
         args.includes('rm') &&
         args.some((item) => String(item).includes('/data/local/tmp/scrcpy-server-')),
     ),
-    '停会话应删除设备端 scrcpy jar',
+    false,
+    '停会话不应删除共享固定名 scrcpy jar',
+  )
+  assert.equal(
+    allArgs.some(
+      (args) => args.includes('shell') && args.some((item) => String(item).includes('find /data/local/tmp') && String(item).includes('-delete')),
+    ),
+    false,
+    '默认启动不应删除其它版本/历史 scrcpy jar',
   )
   // jar 用固定文件名（不再按 scid 命名），否则每次会话一个文件，崩溃/被 kill 就会漏一个，
   // /data/local/tmp 能堆到几千个（实测 2312 个）。
@@ -175,22 +183,20 @@ test('ScrcpySession：握手 → 帧下发 → 控制注入', async () => {
     ),
     '推完 jar 应原子 mv 到最终文件名，避免截断正在使用的 jar',
   )
-  // 启动前应清掉设备上残留的 scrcpy server（宿主崩溃留下的 app_process 会白烧 CPU）
-  assert.ok(
+  // 默认不得无条件清理设备上所有 scrcpy server：别的宿主可能正在用，kill -9 会把对方一起踢断
+  assert.equal(
     allArgs.some(
       (args) =>
         args.includes('shell') &&
         args.some((item) => String(item).includes('ps -A') && String(item).includes('com.genymobile.scrcpy.Server')),
     ),
-    '启动前应清理残留 scrcpy server',
+    false,
+    '默认启动不得扫描/清理其它宿主的 scrcpy server',
   )
-  // 清理必须真的拿到 PID 列（ps -A -o PID,ARGS 的第 1 列），否则 kill 静默失效
-  assert.ok(
-    allArgs.some(
-      (args) =>
-        args.includes('shell') && args.some((item) => String(item).trim().startsWith('kill -9 4321')),
-    ),
-    '清理残留 server 时 kill 应使用 ps 输出的 PID 列',
+  assert.equal(
+    allArgs.some((args) => args.includes('shell') && args.some((item) => String(item).trim().startsWith('kill -9 '))),
+    false,
+    '默认启动不得 kill -9 其它 scrcpy server',
   )
 })
 
@@ -217,4 +223,55 @@ test('意外结束会释放直连监听端口（回归：重连换端口后旧�
     probe.once('error', reject)
     probe.listen(port, '127.0.0.1', () => probe.close(resolve))
   })
+})
+
+
+test('显式 cleanupStale=true 才清理残留 scrcpy server（且用 ps 第 1 列 PID）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-session-stale-'))
+  const stateFile = path.join(dir, 'state.json')
+  const argvFile = path.join(dir, 'argv.jsonl')
+  const controlFile = path.join(dir, 'control.log')
+  const fakeAdb = path.join(dir, 'adb')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeAdbScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  writeFileSync(stateFile, JSON.stringify({ port: 0 }))
+  const env = {
+    FAKE_ADB_STATE: stateFile,
+    FAKE_ADB_SERVER: fakeServerScript,
+    FAKE_ADB_CONTROL: controlFile,
+    FAKE_ADB_ARGV: argvFile,
+  }
+  for (const [key, value] of Object.entries(env)) process.env[key] = value
+  const session = new ScrcpySession({
+    serial: 'fake-serial',
+    adbBin: fakeAdb,
+    serverJar,
+    displayId: 0,
+    cleanupStale: true,
+    log: () => {},
+  })
+  try {
+    await session.start()
+    const allArgs = readFileSync(argvFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    assert.ok(
+      allArgs.some(
+        (args) =>
+          args.includes('shell') &&
+          args.some((item) => String(item).includes('ps -A') && String(item).includes('com.genymobile.scrcpy.Server')),
+      ),
+      '显式 cleanupStale=true 时才允许扫描残留 server',
+    )
+    assert.ok(
+      allArgs.some(
+        (args) => args.includes('shell') && args.some((item) => String(item).trim().startsWith('kill -9 4321')),
+      ),
+      '清理时必须使用 ps 输出的 PID 列',
+    )
+  } finally {
+    await session.stop().catch(() => {})
+    for (const key of Object.keys(env)) delete process.env[key]
+  }
 })

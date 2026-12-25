@@ -5,7 +5,11 @@
 
 ## [Unreleased]
 
+### Added
+- scrcpy 独立本地服务 + 抢占式 active/standby 仲裁：新增 `standalone/scrcpy-service.js` / `src/scrcpy/service.js`（本机唯一 scrcpy gateway，按设备只维护一路 scrcpy 上游；registry `<配置目录>/scrcpy-service.json`，默认端口 45740，控制端点/WS 用随机 token 鉴权；宿主按需 detached 拉起、fail-open 回退进程内 Hub）与 `src/scrcpy/service-client.js`；`ScrcpyHub` 支持 presence（visible/focused/since/interactAt）与抢占式租约（独立目录 `scrcpy-leases/`，与 MRC 租约互不干扰），focused 窗口抢占、失焦保留、隐藏/断开释放，只有 active 收帧，standby 保持 WS 等 config+关键帧；宿主 `/remote/stream` 透明代理到服务（保留控制指令本地处理），`/remote/stream`、`/remote/control` 触摸与 `/remote/scrcpy`、`/remote/scrcpy/stop`、`/remote/refresh`、`/remote/display` 同步服务；面板 scrcpy 流上报 presence 并处理 `state:active|standby`，standby 释放解码器、显示占位，切回自动等关键帧接管。MRC 与 scrcpy 仍完全独立：独立服务/registry/端口/租约/停止，同一设备可同时开启。`ROKID_REMOTE_SCRCPY_SERVICE=0` 可关闭独立服务回退旧单进程模式。
+
 ### Fixed
+- scrcpy 流反复断开重连/多宿主互杀：`ScrcpySession` 启动前默认不再扫描并 `kill -9` 设备上全部 `com.genymobile.scrcpy.Server`、不再删除全部 `localabstract:scrcpy_*` forward，避免一个宿主/窗口启动把另一个正在使用的会话杀掉；固定文件名 `scrcpy-server-<ver>` jar 是设备级共享资源，正常 stop 不再 `rm -f`、启动也不默认 `find -delete` 其它版本 jar（只释放自己的 socket/forward/进程，固定 jar 由下次 push 原子覆盖），仅在显式 `cleanupStale: true` 时才执行残留清理；单上游由服务与租约保证。
 - adb watchdog 在配置的设备长期不可达时会反复 `kill-server/start-server`，把其它在线 transport（含刚连上的新设备）一起踢掉；现在只有没有任何其它在线设备时才重启 adb server。
 
 ## [1.7.2] - 2026-12-25

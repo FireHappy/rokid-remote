@@ -3,7 +3,12 @@
 // 一个设备一条 ScrcpySession；多个页签/客户端共享同一条流（多播，不各开一路）。
 // 客户端连上先收一条 config 文本帧，之后是二进制帧：[1 字节 key 标记][Annex-B access unit]。
 // 客户端上行只收 JSON 文本：{ type: 'touch', action: 'down'|'move'|'up', x, y }。
+//
+// active/standby 模式（传入 lease 或 activeArbitration=true）：
+//   同 MRC 一样按 presence（visible/focused/since/interactAt）选唯一 active 并写抢占式租约；
+//   只有 active 收帧，其它客户端保持 WS 等 state:standby；失焦保留、隐藏/断开释放。
 
+import { randomUUID } from 'node:crypto'
 import { ScrcpySession } from './session.js'
 
 const IDLE_STOP_MS = 20_000
@@ -20,16 +25,33 @@ export class ScrcpyHub {
     this.disposed = false
     this.reconcileTimer = null
     this.reconcileMs = Number(options.reconcileMs) || RECONCILE_MS
+    this.idleStopMs = Number(options.idleStopMs) > 0 ? Number(options.idleStopMs) : IDLE_STOP_MS
     // 同一设备最多 N 个客户端（页签）：多余的老连接会被踢掉，避免 N 份解码把 host/设备拖慢
     // 默认不限（0）：多窗口各自解码，收益是永不互踢；需要限流时显式传 maxClients 或 ROKID_REMOTE_MAX_CLIENTS
     this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 0
     // 设备流规范 key：同设备不同 serial 写法（如 IP:port）合并到同一会话，避免重复上游
     this.keyFor = typeof options.keyFor === 'function' ? options.keyFor : (serial) => serial
+    // 兼容/测试可注入会话实现
+    this.createSession = typeof options.createSession === 'function' ? options.createSession : null
+    this.cleanupStale = options.cleanupStale === true
+    // 跨宿主抢占式租约（src/mrc/lease.js 复用同一实现，按设备落盘）
+    this.lease = options.lease ?? null
+    this.participant = options.participant ?? { id: `scrcpy:${process.pid}`, app: 'local', pid: process.pid }
+    this.leaseCheckMs = Math.max(20, Number(options.leaseCheckMs ?? 500))
+    this.activeArbitration = Boolean(options.activeArbitration)
+  }
+
+  get activeMode() {
+    return Boolean(this.lease) || this.activeArbitration
   }
 
   _key(serial) {
     const raw = String(serial || '').trim()
     return String(this.keyFor(raw) || raw)
+  }
+
+  _isOpen(conn) {
+    return Boolean(conn && !conn.closed && (conn.readyState === undefined || conn.readyState === 1))
   }
 
   _entry(serial) {
@@ -46,6 +68,16 @@ export class ScrcpyHub {
         idleTimer: null,
         frames: 0,
         displayStreak: 0,
+        activeConn: null,
+        nextOrder: 0,
+        leaseTimer: null,
+        restartTimer: null,
+        restartFails: 0,
+        sessionKey: '',
+        lastConfig: null,
+        lastDisplayId: null,
+        startPromise: null,
+        stopPromise: null,
       }
       this.entries.set(key, entry)
     }
@@ -94,6 +126,24 @@ export class ScrcpyHub {
     return false
   }
 
+  _leaseOwnerId(serial) {
+    if (!this.lease) return ''
+    try {
+      const lease = this.lease.read(serial)
+      return lease && lease.owner && lease.owner.id ? String(lease.owner.id) : ''
+    } catch {
+      return ''
+    }
+  }
+
+  _canStart(entry) {
+    if (!this.activeMode) return true
+    if (!entry.activeConn) return false
+    if (!this.lease) return true
+    const ownerId = this._leaseOwnerId(entry.key)
+    return !ownerId || ownerId === entry.activeConn.ownerId
+  }
+
   /**
    * 取得（必要时启动）某设备的会话；同一设备的调用串行化。
    * 并发 ensure（多个面板同时重连）如果各自起会话：后一个的「清理残留 server」
@@ -112,6 +162,8 @@ export class ScrcpyHub {
   }
 
   async _ensureOnce(entry, serial, overrides = {}) {
+    if (this.disposed) return null
+    if (!this._canStart(entry)) return entry.session
     const explicitDisplay =
       Number.isInteger(overrides.displayId) && overrides.displayId >= 0 ? overrides.displayId : null
     // 即使调用方显式给了 displayId，也要解析一次屏幕列表：裁剪参数（crop）靠屏幕尺寸决定。
@@ -131,6 +183,7 @@ export class ScrcpyHub {
       if (wantedDisplay !== undefined && wantedDisplay !== null && entry.session.displayId !== wantedDisplay) {
         const previous = entry.session
         entry.session = null
+        entry.lastConfig = null
         await previous.stop().catch(() => {})
       } else {
         return entry.session
@@ -141,9 +194,12 @@ export class ScrcpyHub {
     if (entry.session) {
       const previous = entry.session
       entry.session = null
+      entry.lastConfig = null
       this.log('[scrcpy] 释放已结束的旧会话（released stale session）')
       await previous.stop().catch(() => {})
     }
+    if (entry.stopPromise) await entry.stopPromise.catch(() => {})
+    if (this.disposed || !this._canStart(entry)) return null
     let transport = this.options.transport || 'adb'
     if (typeof this.options.resolveTransport === 'function') {
       try {
@@ -152,7 +208,8 @@ export class ScrcpyHub {
         /* 读配置失败按默认走 */
       }
     }
-    const session = new ScrcpySession({
+    if (this.disposed || !this._canStart(entry)) return null
+    const sessionOptions = {
       serial,
       transport,
       tcpHost: this.options.tcpHost,
@@ -164,16 +221,61 @@ export class ScrcpyHub {
       maxFps: overrides.maxFps || this.options.maxFps,
       crop: overrides.crop || this.options.crop || this._cropFor(wantedDisplay),
       displayId: wantedDisplay,
+      cleanupStale: this.cleanupStale,
       log: this.log,
-    })
+    }
+    const session = this.createSession
+      ? this.createSession(sessionOptions)
+      : new ScrcpySession(sessionOptions)
+    entry.lastDisplayId = wantedDisplay
 
-    session.on('config', (config) => this._broadcast(entry, 'text', JSON.stringify({ type: 'config', ...config })))
+    const sendConfig = (conn, config) => {
+      if (!this._isOpen(conn)) return
+      try {
+        conn.text(JSON.stringify({ type: 'config', ...config }))
+        conn.needsConfig = false
+        // 新会话/display 重开的 config 后必须等本代关键帧，避免旧会话已收过 key 的 active 放行新会话 delta
+        conn.needsParams = true
+      } catch {
+        /* 对端已断 */
+      }
+    }
+    const configOf = (s) => ({
+      codec: s.codec,
+      width: s.width,
+      height: s.height,
+      deviceName: s.deviceName,
+      cropped: Boolean(s.crop),
+      state: s.state,
+    })
+    const sendConfigToActive = (config) => {
+      const target = entry.activeConn
+      if (!target) return
+      sendConfig(target, config)
+    }
+
+    session.on('config', (config) => {
+      entry.lastConfig = config
+      if (this.activeMode) {
+        sendConfigToActive(config)
+      } else {
+        this._broadcast(entry, 'text', JSON.stringify({ type: 'config', ...config }))
+      }
+    })
     session.on('frame', ({ unit, key }) => {
       entry.frames += 1
       const payload = Buffer.allocUnsafe(unit.length + 1)
       payload[0] = key ? 1 : 0
       unit.copy(payload, 1)
-      this._broadcast(entry, 'binary', payload)
+      if (this.activeMode) {
+        const target = entry.activeConn
+        if (!target || !this._isOpen(target)) return
+        // 新 active/重连恢复必须等关键帧，先到的 delta 参考帧不完整，直接丢弃
+        if (!key && target.needsParams) return
+        this._sendFrame(entry, target, payload, key)
+      } else {
+        this._broadcast(entry, 'binary', payload)
+      }
     })
     session.on('error', (error) => {
       this.log('[scrcpy] ' + (error instanceof Error ? error.message : String(error)))
@@ -186,11 +288,13 @@ export class ScrcpyHub {
       if (entry.session !== session) return
       this._broadcast(entry, 'text', JSON.stringify({ type: 'end', reason }))
       entry.session = null
+      entry.lastConfig = null
       if (this.disposed) return
       // 新会话从新的 IDR 开始：旧客户端需要再收一次 SPS/PPS 才能解码
       for (const conn of entry.clients) conn.needsParams = true
       if (!entry.clients.size) return
       if (reason === 'stopped' || reason === 'plugin-unload') return
+      if (this.activeMode && !this._canStart(entry)) return
       // 意外结束（adb 掉线、server 崩溃、视频 socket 断开）：带退避自动重启会话，
       // 页面不用手动刷新，也不会因为「流已结束」一直黑着。
       this.log('[scrcpy] 会话意外结束（' + (reason || 'unknown') + '），自动重启会话')
@@ -201,9 +305,18 @@ export class ScrcpyHub {
     entry.frames = 0
     try {
       await session.start()
+      if (this.activeMode && !this._canStart(entry)) {
+        if (entry.session === session) {
+          entry.session = null
+          entry.lastConfig = null
+        }
+        await session.stop({ silent: true }).catch(() => {})
+        return null
+      }
       return session
     } catch (error) {
       if (entry.session === session) entry.session = null
+      entry.lastConfig = null
       // 无客户端时清理失败 entry，避免过期别名残留阻塞同 key 后续请求
       if (!entry.clients.size && this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
       throw error
@@ -236,6 +349,11 @@ export class ScrcpyHub {
         continue
       }
       const resolved = await this._resolveDisplay(entry.serial, entry.sessionKey)
+      // await 期间可能 stop/隐藏 suspend/display 重开：旧 entry/session 已失效就跳过
+      if (this.disposed || this.entries.get(entry.key) !== entry || entry.session !== session || !session.running || !entry.clients.size) {
+        entry.displayStreak = 0
+        continue
+      }
       // resolveDisplayId 允许返回 id，也允许返回 { displayId, displays }；
       // 统一取出 id 再比较，否则对象与数字永远不相等，会每 6s 重开一次会话。
       const wanted = resolved && typeof resolved === 'object' ? resolved.displayId : resolved
@@ -253,15 +371,339 @@ export class ScrcpyHub {
       entry.displayStreak = 0
       this.log(`[scrcpy] display ${session.displayId} → ${wanted}，重开会话`)
       const previous = entry.session
+      if (!previous) continue
       entry.session = null
+      entry.lastConfig = null
       entry.frames = 0
       await previous.stop().catch(() => {})
+      if (this.disposed || this.entries.get(entry.key) !== entry || !entry.clients.size) continue
       try {
         await this.ensure(entry.serial, { displayId: wantedId, ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}) })
       } catch (error) {
         this.log('[scrcpy] 切换 display 失败：' + (error instanceof Error ? error.message : String(error)))
       }
     }
+  }
+
+  // ── active / standby 仲裁（传 lease 或 activeArbitration=true 时启用）────────────
+
+  _initPresence(entry, conn, overrides = {}) {
+    const raw = overrides && overrides.presence ? overrides.presence : overrides || {}
+    const now = Date.now()
+    const clientId = raw.clientId ? String(raw.clientId) : randomUUID()
+    const participant = raw.participant ? String(raw.participant) : this.participant.id
+    const app = raw.app ? String(raw.app) : this.participant.app
+    conn.presence = {
+      visible: raw.visible !== false,
+      focused: raw.focused !== false,
+      since: Number.isFinite(Number(raw.since)) ? Number(raw.since) : now,
+      interactAt: Number.isFinite(Number(raw.interactAt)) ? Number(raw.interactAt) : 0,
+      order: ++entry.nextOrder,
+      clientId,
+      app,
+      pid: raw.pid ? Number(raw.pid) : this.participant.pid,
+    }
+    conn.ownerId = `${participant}:${clientId}`
+    conn.scrcpyRole = ''
+    conn.needsConfig = true
+    conn.needsParams = true
+  }
+
+  _visibleClients(entry) {
+    const candidates = []
+    for (const conn of entry.clients) {
+      if (!this._isOpen(conn)) continue
+      const p = conn.presence || {}
+      if (p.visible === false) continue
+      candidates.push(conn)
+    }
+    return candidates
+  }
+
+  _comparePresence(a, b) {
+    const pa = a.presence || {}
+    const pb = b.presence || {}
+    const fa = pa.focused !== false
+    const fb = pb.focused !== false
+    if (fa !== fb) return fa ? -1 : 1
+    if (fa && fb) {
+      const ia = Number(pa.interactAt) || 0
+      const ib = Number(pb.interactAt) || 0
+      if (ia !== ib) return ib - ia
+    }
+    const sa = Number(pa.since) || 0
+    const sb = Number(pb.since) || 0
+    if (sa !== sb) return sa - sb
+    return (Number(pa.order) || 0) - (Number(pb.order) || 0)
+  }
+
+  _focusedClients(entry) {
+    return this._visibleClients(entry)
+      .filter((conn) => (conn.presence || {}).focused !== false)
+      .sort((a, b) => this._comparePresence(a, b))
+  }
+
+  _pickActive(entry) {
+    const candidates = this._visibleClients(entry)
+    if (!candidates.length) return null
+    const focused = candidates.filter((conn) => (conn.presence || {}).focused !== false)
+    const pool = focused.length ? focused : candidates
+    pool.sort((a, b) => this._comparePresence(a, b))
+    return pool[0] || null
+  }
+
+  _claimLease(entry, conn) {
+    if (!this.lease || !conn) return
+    try {
+      this.lease.claim(entry.key, {
+        id: conn.ownerId,
+        app: (conn.presence && conn.presence.app) || this.participant.app,
+        pid: (conn.presence && conn.presence.pid) || process.pid,
+        clientId: (conn.presence && conn.presence.clientId) || '',
+      })
+    } catch (error) {
+      this.log(`[scrcpy] lease claim failed serial=${entry.serial}: ${error.message}`)
+    }
+  }
+
+  _maybePreemptLease(entry, conn) {
+    if (!this.lease || !conn) return
+    const p = conn.presence || {}
+    if (p.visible === false || p.focused === false) return
+    const focused = this._focusedClients(entry)
+    if (!focused.length) return
+    const best = focused[0]
+    const lease = this.lease.read(entry.key)
+    if (lease && lease.owner && lease.owner.id === best.ownerId) return
+    this._claimLease(entry, best)
+  }
+
+  _releaseLocalLease(entry) {
+    if (!this.lease) return
+    try {
+      const lease = this.lease.read(entry.key)
+      if (!lease || !lease.owner) return
+      const known = [...entry.clients].some((conn) => conn && conn.ownerId === lease.owner.id)
+      if (known) this.lease.release(entry.key, lease.owner.id)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _ensureLeaseTimer(entry) {
+    if (!this.lease || entry.leaseTimer || this.disposed) return
+    entry.leaseTimer = setInterval(() => this._leaseTick(entry), this.leaseCheckMs)
+    entry.leaseTimer.unref?.()
+  }
+
+  _clearLeaseTimer(entry) {
+    if (entry.leaseTimer) {
+      clearInterval(entry.leaseTimer)
+      entry.leaseTimer = null
+    }
+  }
+
+  _leaseTick(entry) {
+    if (this.disposed || !this.lease || this.entries.get(entry.key) !== entry) return
+    let lease = null
+    try {
+      lease = this.lease.read(entry.key)
+    } catch {
+      return
+    }
+    if (entry.clients.size === 0) {
+      if (lease && lease.owner) {
+        if (entry.session) {
+          this._applyActive(entry, null)
+          this._suspendForLease(entry)
+        } else {
+          this._clearLeaseTimer(entry)
+        }
+      } else if (!entry.session) {
+        this._clearLeaseTimer(entry)
+      }
+      return
+    }
+    const conn = entry.activeConn
+    if (lease && lease.owner && lease.owner.id) {
+      const known = [...entry.clients].find((c) => c && c.ownerId === lease.owner.id)
+      if (known && this._isOpen(known) && (known.presence || {}).visible !== false) {
+        if (known !== conn) {
+          this._selectActive(entry)
+          this._ensureStarted(entry)
+        } else {
+          try {
+            if (!this.lease.renew(entry.key, lease.owner.id)) this._selectActive(entry)
+          } catch {
+            /* ignore */
+          }
+          if ((!entry.session || !entry.session.running) && !entry.startPromise) this._ensureStarted(entry)
+        }
+      } else if (known) {
+        this._selectActive(entry)
+        this._ensureStarted(entry)
+      } else if (conn || entry.session) {
+        // 外部宿主抢走租约：让出并停本地会话，本地客户端保持 standby
+        this._selectActive(entry)
+      }
+      return
+    }
+    if (!conn) this._selectActive(entry)
+    if (entry.activeConn) {
+      const owned = this._leaseOwnerId(entry.key)
+      if (!owned || owned !== entry.activeConn.ownerId) this._claimLease(entry, entry.activeConn)
+    }
+    this._ensureStarted(entry)
+  }
+
+  _stopEntrySession(entry, session, opts = { silent: true }) {
+    if (!session) return null
+    const job = Promise.resolve()
+      .then(() => session.stop(opts))
+      .catch(() => {})
+      .finally(() => {
+        if (entry.stopPromise === job) entry.stopPromise = null
+      })
+    entry.stopPromise = job
+    return job
+  }
+
+  async _releaseActiveSession(entry) {
+    if (entry.restartTimer) {
+      clearTimeout(entry.restartTimer)
+      entry.restartTimer = null
+    }
+    entry.restartFails = 0
+    const session = entry.session
+    entry.session = null
+    entry.lastConfig = null
+    entry.startPromise = null
+    await this._stopEntrySession(entry, session, { silent: true })
+  }
+
+  _suspendForLease(entry) {
+    if (entry.restartTimer) {
+      clearTimeout(entry.restartTimer)
+      entry.restartTimer = null
+    }
+    entry.restartFails = 0
+    const session = entry.session
+    entry.session = null
+    entry.lastConfig = null
+    entry.startPromise = null
+    this._stopEntrySession(entry, session, { silent: true })
+  }
+
+  _sendConfigToConn(entry, conn, config) {
+    if (!this._isOpen(conn)) return
+    try {
+      conn.text(JSON.stringify({ type: 'config', ...config }))
+      conn.needsConfig = false
+      conn.needsParams = true
+    } catch {
+      /* 对端已断 */
+    }
+  }
+
+  _configFromSession(session) {
+    if (!session) return null
+    return {
+      codec: session.codec,
+      width: session.width,
+      height: session.height,
+      deviceName: session.deviceName,
+      cropped: Boolean(session.crop),
+      state: session.state,
+    }
+  }
+
+  _applyActive(entry, next) {
+    const changed = entry.activeConn !== next
+    entry.activeConn = next
+    for (const conn of entry.clients) {
+      const role = conn === next ? 'active' : 'standby'
+      if (conn.scrcpyRole === role) continue
+      conn.scrcpyRole = role
+      try {
+        if (this._isOpen(conn)) conn.text(JSON.stringify({ type: 'state', state: role }))
+      } catch {
+        /* ignore */
+      }
+    }
+    if (changed && next) {
+      next.needsParams = true
+      if (entry.session && entry.session.running) {
+        this._sendConfigToConn(entry, next, entry.lastConfig || this._configFromSession(entry.session))
+      } else {
+        next.needsConfig = true
+      }
+    }
+  }
+
+  _selectActive(entry) {
+    if (!this.activeMode) return
+    const visible = this._visibleClients(entry)
+    let lease = null
+    if (this.lease) {
+      try {
+        lease = this.lease.read(entry.key)
+      } catch {
+        lease = null
+      }
+    }
+    let next = null
+    if (lease && lease.owner && lease.owner.id) {
+      const known = [...entry.clients].find((c) => c && c.ownerId === lease.owner.id)
+      if (known && this._isOpen(known) && (known.presence || {}).visible !== false) {
+        next = known
+      } else if (known) {
+        try {
+          this.lease.release(entry.key, lease.owner.id)
+        } catch {
+          /* ignore */
+        }
+        lease = null
+      } else {
+        // 外部宿主持有租约：本地全部 standby，并停掉本地上游
+        this._applyActive(entry, null)
+        this._suspendForLease(entry)
+        return
+      }
+    }
+    if (!next) {
+      next = this._pickActive(entry)
+      if (next && this.lease) this._claimLease(entry, next)
+    }
+    this._applyActive(entry, next)
+  }
+
+  _ensureStarted(entry) {
+    if (this.disposed || !entry.clients.size) return
+    if (!this._canStart(entry)) return
+    if (entry.session && entry.session.running) return
+    if (entry.startPromise) return
+    const sessionKey = entry.sessionKey || ''
+    entry.startPromise = this.ensure(entry.serial, sessionKey ? { sessionKey } : {})
+      .then((session) => {
+        if (session) {
+          entry.restartFails = 0
+          if (entry.restartTimer) {
+            clearTimeout(entry.restartTimer)
+            entry.restartTimer = null
+          }
+        }
+        return session
+      })
+      .catch((error) => {
+        this.log('[scrcpy] 起会话失败：' + (error instanceof Error ? error.message : String(error)))
+        if (this.activeMode && this._canStart(entry)) {
+          this._scheduleRestart(entry, entry.lastDisplayId)
+        }
+        return null
+      })
+      .finally(() => {
+        entry.startPromise = null
+      })
   }
 
   /** 接入一个 WebSocket 客户端 */
@@ -276,35 +718,62 @@ export class ScrcpyHub {
     // 只有带 SPS/PPS 的关键帧能让新客户端起播。
     conn.needsParams = true
 
-    // 注意顺序：先 ensure（可能起会话）→ 发 config → 才把连接加入广播列表。
-    // 如果先加入，运行中的会话会把 delta 帧先发出去（早于 config），
-    // 客户端在没有尺寸/参数时会花屏，config 一到再重建解码器，就闪黑一下。
-    let session
-    try {
-      session = await this.ensure(serial, overrides)
-    } catch (error) {
-      throw error
-    }
-    if (conn.closed) {
+    if (!this.activeMode) {
+      // 旧模式：所有可见客户端共享广播（兼容单宿主老行为/测试）
+      let session
+      try {
+        session = await this.ensure(serial, overrides)
+      } catch (error) {
+        throw error
+      }
+      if (conn.closed) {
+        return session
+      }
+
+      conn.text(
+        JSON.stringify({
+          type: 'config',
+          codec: session.codec,
+          width: session.width,
+          height: session.height,
+          deviceName: session.deviceName,
+          cropped: Boolean(session.crop),
+          state: session.state,
+        }),
+      )
+      while (this.maxClients > 0 && entry.clients.size >= this.maxClients) {
+        const oldest = entry.clients.values().next().value
+        if (!oldest) break
+        entry.clients.delete(oldest)
+        try {
+          oldest.text(JSON.stringify({ type: 'end', reason: 'evicted' }))
+          oldest.close(1000, 'evicted')
+        } catch {
+          /* 对端已断 */
+        }
+      }
+      entry.clients.add(conn)
       return session
     }
 
-    conn.text(
-      JSON.stringify({
-        type: 'config',
-        codec: session.codec,
-        width: session.width,
-        height: session.height,
-        deviceName: session.deviceName,
-        cropped: Boolean(session.crop),
-        state: session.state,
-      }),
-    )
-    // 超出上限时踢掉最早接入的客户端（新窗口接管画面），避免多页签叠加解码
-    while (this.maxClients > 0 && entry.clients.size >= this.maxClients) {
+    // active/standby 模式
+    this._initPresence(entry, conn, overrides)
+    entry.clients.add(conn)
+    while (this.maxClients > 0 && entry.clients.size > this.maxClients) {
       const oldest = entry.clients.values().next().value
-      if (!oldest) break
+      if (!oldest || oldest === conn) break
       entry.clients.delete(oldest)
+      if (entry.activeConn === oldest) entry.activeConn = null
+      if (this.lease) {
+        try {
+          const lease = this.lease.read(entry.key)
+          if (lease && lease.owner && lease.owner.id === oldest.ownerId) {
+            this.lease.release(entry.key, oldest.ownerId)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
       try {
         oldest.text(JSON.stringify({ type: 'end', reason: 'evicted' }))
         oldest.close(1000, 'evicted')
@@ -312,8 +781,76 @@ export class ScrcpyHub {
         /* 对端已断 */
       }
     }
-    entry.clients.add(conn)
-    return session
+    if (this.lease) {
+      this._ensureLeaseTimer(entry)
+      this._maybePreemptLease(entry, conn)
+    }
+    this._selectActive(entry)
+    if (entry.activeConn !== conn) {
+      if (!entry.activeConn) {
+        // 只剩隐藏客户端，或 maxClients 驱逐了唯一 active 而新客户端隐藏：立即释放会话，避免设备空转
+        this._applyActive(entry, null)
+        this._suspendForLease(entry)
+      }
+      return entry.session
+    }
+    try {
+      const session = await this.ensure(serial, overrides)
+      if (conn.closed) return session
+      if (session && session.running && conn.needsConfig) {
+        this._sendConfigToConn(entry, conn, entry.lastConfig || this._configFromSession(session))
+      }
+      return session
+    } catch (error) {
+      entry.clients.delete(conn)
+      if (entry.activeConn === conn) {
+        entry.activeConn = null
+        conn.scrcpyRole = ''
+      }
+      if (entry.clients.size) {
+        this._selectActive(entry)
+        this._ensureStarted(entry)
+      }
+      throw error
+    }
+  }
+
+  /** 客户端上报可见/焦点/交互时间；Hub 按 active 优先级切换并只向 active 发帧 */
+  updatePresence(serial, conn, presence) {
+    if (!this.activeMode) return false
+    const entry = this.entries.get(this._key(serial))
+    if (!entry || !entry.clients.has(conn)) return false
+    const p = conn.presence || {}
+    if (presence && presence.visible !== undefined) p.visible = presence.visible !== false
+    if (presence && presence.focused !== undefined) p.focused = presence.focused === true
+    if (presence && Number.isFinite(Number(presence.since))) p.since = Number(presence.since)
+    if (presence && Number.isFinite(Number(presence.interactAt))) p.interactAt = Number(presence.interactAt)
+    if (p.order === undefined) p.order = ++entry.nextOrder
+    conn.presence = p
+    if (this.lease) {
+      if (p.visible === false) {
+        try {
+          const lease = this.lease.read(entry.key)
+          if (lease && lease.owner && lease.owner.id === conn.ownerId) {
+            this.lease.release(entry.key, conn.ownerId)
+          }
+        } catch {
+          /* ignore */
+        }
+      } else if (p.focused === true) {
+        this._maybePreemptLease(entry, conn)
+      }
+    }
+    this._selectActive(entry)
+    this._ensureStarted(entry)
+    const anyVisible = [...entry.clients].some(
+      (client) => this._isOpen(client) && (!client.presence || client.presence.visible !== false),
+    )
+    if (!anyVisible && entry.clients.size > 0 && !this.disposed) {
+      this._applyActive(entry, null)
+      this._suspendForLease(entry)
+    }
+    return true
   }
 
   /**
@@ -322,18 +859,20 @@ export class ScrcpyHub {
    */
   _scheduleRestart(entry, displayId) {
     if (this.disposed || entry.restartTimer || !entry.clients.size) return
+    if (this.activeMode && !this._canStart(entry)) return
     entry.restartFails = (entry.restartFails || 0) + 1
     const delay = Math.min(15_000, 1000 * 2 ** (entry.restartFails - 1))
     entry.restartTimer = setTimeout(() => {
       entry.restartTimer = null
       if (this.disposed || !entry.clients.size) return
+      if (this.activeMode && !this._canStart(entry)) return
       const overrides = {
         ...(Number.isInteger(displayId) && displayId >= 0 ? { displayId } : {}),
         ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}),
       }
       this.ensure(entry.serial, overrides)
-        .then(() => {
-          entry.restartFails = 0
+        .then((session) => {
+          if (session) entry.restartFails = 0
         })
         .catch((error) => {
           this.log('[scrcpy] 自动重启失败：' + (error instanceof Error ? error.message : String(error)))
@@ -343,11 +882,59 @@ export class ScrcpyHub {
     if (entry.restartTimer.unref) entry.restartTimer.unref()
   }
 
-  removeClient(serial, conn) {
+  removeClient(serial, conn, reason = '') {
     const key = this._key(serial)
     const entry = this.entries.get(key)
     if (!entry) return
+    if (this.lease) {
+      try {
+        const lease = this.lease.read(entry.key)
+        if (lease && lease.owner && lease.owner.id === conn.ownerId) {
+          this.lease.release(entry.key, conn.ownerId)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const wasActive = entry.activeConn === conn
     entry.clients.delete(conn)
+    if (wasActive) entry.activeConn = null
+    if (this.activeMode) {
+      this.log(`[scrcpy] -client serial=${entry.serial} n=${entry.clients.size}${reason ? ' reason=' + reason : ''}`)
+      if (entry.clients.size > 0 && !this.disposed) {
+        this._selectActive(entry)
+        if (!entry.activeConn) {
+          // 剩余客户端都不可见（例如只剩隐藏窗口）：不要让旧会话继续占设备编码
+          this._applyActive(entry, null)
+          this._suspendForLease(entry)
+        } else {
+          this._ensureStarted(entry)
+        }
+        return
+      }
+      if (entry.clients.size === 0 && !this.disposed) {
+        if (!(this.lease && entry.session)) this._clearLeaseTimer(entry)
+        if (reason === 'hidden') {
+          this._clearLeaseTimer(entry)
+          this._releaseActiveSession(entry).catch(() => {})
+          if (this.entries.get(key) === entry) this.entries.delete(key)
+          return
+        }
+        if (entry.idleTimer) clearTimeout(entry.idleTimer)
+        entry.idleTimer = setTimeout(() => {
+          entry.idleTimer = null
+          if (entry.clients.size) return
+          this._clearLeaseTimer(entry)
+          const session = entry.session
+          entry.session = null
+          entry.lastConfig = null
+          if (session) session.stop().catch(() => {})
+          if (this.entries.get(key) === entry && !entry.clients.size && !entry.session) this.entries.delete(key)
+        }, this.idleStopMs)
+        entry.idleTimer.unref && entry.idleTimer.unref()
+      }
+      return
+    }
     if (entry.clients.size) return
     if (entry.idleTimer) clearTimeout(entry.idleTimer)
     entry.idleTimer = setTimeout(() => {
@@ -355,17 +942,30 @@ export class ScrcpyHub {
       if (entry.clients.size) return
       const session = entry.session
       entry.session = null
+      entry.lastConfig = null
       if (session) session.stop().catch(() => {})
       if (this.entries.get(key) === entry && !entry.clients.size && !entry.session) this.entries.delete(key)
-    }, IDLE_STOP_MS)
+    }, this.idleStopMs)
     entry.idleTimer.unref && entry.idleTimer.unref()
   }
 
-  /** 处理客户端上行控制消息 */
-  handleClientMessage(serial, raw) {
+  /** 处理客户端上行控制消息；active 模式下只允许当前 active 连接/owner 注入触摸 */
+  handleClientMessage(serial, raw, sender = null) {
     const entry = this.entries.get(this._key(serial))
     const session = entry && entry.session
     if (!session || !session.running) return { ok: false, error: 'scrcpy-not-running' }
+    if (this.activeMode) {
+      const active = entry.activeConn
+      if (!active || !this._isOpen(active)) return { ok: false, error: 'scrcpy-standby' }
+      if (!sender) return { ok: false, error: 'scrcpy-standby' }
+      const senderId =
+        typeof sender === 'string'
+          ? sender
+          : sender.ownerId
+            ? String(sender.ownerId)
+            : ''
+      if (sender !== active && senderId !== active.ownerId) return { ok: false, error: 'scrcpy-standby' }
+    }
     let message
     try {
       message = JSON.parse(String(raw))
@@ -399,8 +999,11 @@ export class ScrcpyHub {
         entry.restartTimer = null
       }
       if (entry.idleTimer) clearTimeout(entry.idleTimer)
+      this._clearLeaseTimer(entry)
+      this._releaseLocalLease(entry)
       const session = entry.session
       entry.session = null
+      entry.lastConfig = null
       // 主动停止：给所有客户端发 end 并关连接（之前只删 entry，页面会一直停在「流已结束」）
       for (const conn of entry.clients) {
         try {
@@ -430,11 +1033,13 @@ export class ScrcpyHub {
     if (!entry || !entry.clients.size) return false
     const previous = entry.session
     if (!previous) return false
+    if (this.activeMode && !this._canStart(entry)) return false
     if (entry.restartTimer) {
       clearTimeout(entry.restartTimer)
       entry.restartTimer = null
     }
     entry.session = null
+    entry.lastConfig = null
     for (const conn of entry.clients) conn.needsParams = true
     await previous.stop({ silent: true }).catch(() => {})
     try {
@@ -452,6 +1057,8 @@ export class ScrcpyHub {
     for (const entry of this.entries.values()) {
       if (entry.idleTimer) clearTimeout(entry.idleTimer)
       if (entry.restartTimer) clearTimeout(entry.restartTimer)
+      this._clearLeaseTimer(entry)
+      this._releaseLocalLease(entry)
       for (const conn of entry.clients) {
         try {
           conn.close(1001, 'plugin-unload')
@@ -463,6 +1070,27 @@ export class ScrcpyHub {
     }
     this.entries.clear()
     await Promise.all(stops)
+  }
+
+  _sendFrame(entry, conn, payload, key) {
+    if (!conn || !this._isOpen(conn)) return false
+    const params = key ? this._codecParams(entry.session) : null
+    let data = payload
+    // 新客户端从「带 SPS/PPS 的关键帧」起播（i-frame-interval=1 → 最多等 2s）
+    // 关键帧一律补 SPS/PPS（不只给新客户端）：scrcpy 只在流开头发一次参数集，
+    // 解码器长跑后出错重建时若关键帧不带 SPS，就再也起不来（HUD 冻结、画面定格）。
+    if (key) {
+      conn.needsParams = false
+      if (params && !this._unitHasSps(payload.subarray(1))) {
+        data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
+      }
+    }
+    try {
+      conn.binary(data)
+      return true
+    } catch {
+      return false
+    }
   }
 
   _broadcast(entry, kind, payload) {
@@ -479,10 +1107,6 @@ export class ScrcpyHub {
           continue
         }
         let data = payload
-        // 新客户端从「带 SPS/PPS 的关键帧」起播（i-frame-interval=1 → 最多等 2s）
-        // 关键帧一律补 SPS/PPS（不只给新客户端）：scrcpy 只在流开头发一次参数集，
-        // 解码器长跑后出错重建时若关键帧不带 SPS，就再也起不来（HUD 冻结、画面定格）。
-        // 参数集只有几十字节，每个关键帧重复带的成本可忽略。
         if (key && params && !this._unitHasSps(payload.subarray(1))) {
           conn.needsParams = false
           data = Buffer.concat([Buffer.from([1]), params, payload.subarray(1)])
