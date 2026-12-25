@@ -202,3 +202,15 @@ test('客户端 MRC Worker：能力探测与 badge 文案', () => {
   assert.ok(src.includes('postMessage'))
   assert.ok(src.includes('onmessage'))
 })
+
+test('客户端「显示」来源同步：设备端真相同步后持久化，不会被旧默认来源 effect 改回形成闪烁循环', () => {
+  const { exports } = loadClient({ search: '?panel=tab-sync' })
+  const session = 'tab-sync'
+  const serial = '192.168.3.102:5555'
+  const legacy = 'rokid-remote:source:tab-sync'
+  // 旧选择是 Gray，设备实际已被别的面板切到 Rgb
+  exports.saveDeviceSource(session, serial, 'mrc:gray')
+  exports.rememberDeviceSource(session, serial, 'mrc:rgb', legacy)
+  assert.equal(exports.resolveDeviceSource(session, serial, true, legacy), 'mrc:rgb', '同步后默认 effect 不再改回旧 Gray')
+  assert.equal(exports.readDeviceSources(session)[serial], 'mrc:rgb')
+})
