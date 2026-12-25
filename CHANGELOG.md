@@ -3,7 +3,7 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.8.0] - 2026-12-25
 
 ### Added
 - scrcpy 独立本地服务 + 抢占式 active/standby 仲裁：新增 `standalone/scrcpy-service.js` / `src/scrcpy/service.js`（本机唯一 scrcpy gateway，按设备只维护一路 scrcpy 上游；registry `<配置目录>/scrcpy-service.json`，默认端口 45740，控制端点/WS 用随机 token 鉴权；宿主按需 detached 拉起、fail-open 回退进程内 Hub）与 `src/scrcpy/service-client.js`；`ScrcpyHub` 支持 presence（visible/focused/since/interactAt）与抢占式租约（独立目录 `scrcpy-leases/`，与 MRC 租约互不干扰），focused 窗口抢占、失焦保留、隐藏/断开释放，只有 active 收帧，standby 保持 WS 等 config+关键帧；宿主 `/remote/stream` 透明代理到服务（保留控制指令本地处理），`/remote/stream`、`/remote/control` 触摸与 `/remote/scrcpy`、`/remote/scrcpy/stop`、`/remote/refresh`、`/remote/display` 同步服务；面板 scrcpy 流上报 presence 并处理 `state:active|standby`，standby 释放解码器、显示占位，切回自动等关键帧接管。MRC 与 scrcpy 仍完全独立：独立服务/registry/端口/租约/停止，同一设备可同时开启。`ROKID_REMOTE_SCRCPY_SERVICE=0` 可关闭独立服务回退旧单进程模式。
