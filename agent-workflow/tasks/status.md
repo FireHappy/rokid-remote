@@ -38,5 +38,5 @@
 | dev | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
 | dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 
-*最后更新：2026-12-26 14:35*
+*最后更新：2026-12-26 14:36*
 <!-- awf:status:end -->
