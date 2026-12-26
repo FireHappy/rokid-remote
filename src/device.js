@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { accessSync, constants as fsConstants } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, truncate, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { deviceCapabilities } from './device-profiles.js'
@@ -54,17 +54,121 @@ export function adbBin() {
   return resolveAdbBin()
 }
 
-/** 重启 adb server（仅 watchdog 连续重连失败时使用；会短暂影响同机其它 adb 使用者） */
-export async function adbServerRestart() {
-  const results = []
-  for (const args of [['kill-server'], ['start-server']]) {
+const ADB_SERVER_PORT = 5037
+const ADB_SERVER_LOG_MAX_BYTES = 20 * 1024 * 1024
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 当前监听 adb server 端口的 pid（lsof；没装/没监听 → []）。
+ *  adb 默认端口 5037（adb 客户端/服务端实际用 ADB_SERVER_SOCKET 或 tcp:5037，这里只需默认值）。 */
+export async function adbServerListenerPids(port = ADB_SERVER_PORT) {
+  try {
+    const { stdout } = await execFileAsync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+      timeout: 3000,
+    })
+    return String(stdout || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(Number)
+      .filter((pid) => Number.isInteger(pid) && pid > 0)
+  } catch {
+    return [] // lsof 退出码 1 = 没有监听者
+  }
+}
+
+/** 进程可执行文件是否 adb（只凭 p/o comm 的第一段判断；不认识的进程绝不动）。 */
+function isAdbExecutable(command) {
+  const exe = String(command || '').trim().split(/\s+/)[0] || ''
+  return /(^|\/)adb(\.exe)?$/i.test(exe)
+}
+
+/** 杀掉仍占着 adb server 端口的「僵尸」adb server（只杀确认是 adb 的进程）。
+ *  返回被 SIGKILL 的 pid 列表。 */
+export async function killStuckAdbServer(port = ADB_SERVER_PORT) {
+  const killed = []
+  for (const pid of await adbServerListenerPids(port)) {
+    let command = ''
     try {
-      const out = await adbRaw(args, { timeout: 8000 })
-      results.push(String(out || '').trim())
-    } catch (error) {
-      results.push(String(error && error.message ? error.message : error))
+      const { stdout } = await execFileAsync('ps', ['-o', 'comm=', '-p', String(pid)], { timeout: 3000 })
+      command = String(stdout || '').trim()
+    } catch {
+      continue
+    }
+    if (!isAdbExecutable(command)) continue
+    try {
+      process.kill(pid, 'SIGKILL')
+      killed.push(pid)
+    } catch {
+      /* 进程可能刚好自己退了 */
     }
   }
+  return killed
+}
+
+/** adb server 的日志文件候选。macOS 是 $TMPDIR/adb.<uid>.log（实测 adb.501.log），Linux 是 /tmp/adb.log。 */
+export function adbServerLogPaths() {
+  const tmp = process.env.TMPDIR || '/tmp'
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null
+  const paths = []
+  if (uid !== null) paths.push(join(tmp, `adb.${uid}.log`))
+  paths.push(join(tmp, 'adb.log'))
+  return [...new Set(paths)]
+}
+
+/** adb server 起不来时每次 start-server 都会往日志里灌完整启动日志（见过 122MB），重启前截断。
+ *  只动超过 maxBytes 的文件；返回被截断的路径列表。 */
+export async function trimAdbServerLog(maxBytes = ADB_SERVER_LOG_MAX_BYTES, paths = adbServerLogPaths()) {
+  const trimmed = []
+  for (const file of paths || []) {
+    try {
+      const info = await stat(file)
+      if (!info.isFile() || info.size <= maxBytes) continue
+      await truncate(file, 0)
+      trimmed.push(file)
+    } catch {
+      /* 日志不存在/不可读：忽略 */
+    }
+  }
+  return trimmed
+}
+
+/** 重启 adb server（仅 watchdog 连续重连失败时使用；会短暂影响同机其它 adb 使用者）。
+ *
+ *  adb 33.0.1 实测：server 收到 kill 请求后进 exit() → adb_server_cleanup() →
+ *  kick_all_transports() → std::thread::join() 永不返回（被卡住的 transport 线程），
+ *  5037 一直被占；之后所有客户端 `ADB server didn't ACK` / `Address already in use`，
+ *  仅靠 kill-server + start-server 永远自愈不了。所以 kill 后等一小会，如果端口还被
+ *  adb 监听，就 SIGKILL 这个僵尸 server 再 start-server。 */
+export async function adbServerRestart(options = {}) {
+  const {
+    port = ADB_SERVER_PORT,
+    logMaxBytes = ADB_SERVER_LOG_MAX_BYTES,
+    logPaths = adbServerLogPaths(),
+  } = options || {}
+  const results = []
+  const step = async (args) => {
+    try {
+      const out = await adbRaw(args, { timeout: 8000 })
+      const text = String(out || '').trim()
+      if (text) results.push(text)
+      return true
+    } catch (error) {
+      results.push(String(error && error.message ? error.message : error))
+      return false
+    }
+  }
+
+  await step(['kill-server'])
+  await sleep(300) // 正常退出的 server 需要一点时间释放端口
+  const killed = await killStuckAdbServer(port)
+  if (killed.length) {
+    results.push(`killed stuck adb server: ${killed.join(',')}`)
+    await sleep(200)
+  }
+  const trimmed = await trimAdbServerLog(logMaxBytes, logPaths)
+  if (trimmed.length) results.push(`trimmed adb server log: ${trimmed.join(',')}`)
+
+  await step(['start-server'])
   return results.join(' | ')
 }
 

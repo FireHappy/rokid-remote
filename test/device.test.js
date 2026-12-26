@@ -389,3 +389,162 @@ test('resolveAdbBin：未覆盖时探测到可执行 adb（绝对路径或 PATH 
     if (old !== undefined) process.env.ROKID_REMOTE_ADB = old
   }
 })
+
+test('trimAdbServerLog：只截断超过阈值的 adb server 日志', async () => {
+  const { chmodSync, mkdtempSync, statSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { trimAdbServerLog } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-adblog-'))
+  const big = path.join(dir, 'adb.501.log')
+  const small = path.join(dir, 'adb.log')
+  writeFileSync(big, 'x'.repeat(100))
+  writeFileSync(small, 'x'.repeat(10))
+
+  const trimmed = await trimAdbServerLog(50, [big, small])
+  assert.deepEqual(trimmed, [big])
+  assert.equal(statSync(big).size, 0)
+  assert.equal(statSync(small).size, 10)
+
+  writeFileSync(big, 'x'.repeat(20))
+  assert.deepEqual(await trimAdbServerLog(50, [big, small]), [])
+  assert.equal(statSync(big).size, 20)
+  chmodSync(big, 0o644)
+})
+
+test('killStuckAdbServer：不杀不是 adb 的端口监听者', async () => {
+  const { spawn } = await import('node:child_process')
+  const { killStuckAdbServer } = await import('../src/device.js')
+
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>process.stdout.write(String(s.address().port)+'\\n'))",
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  try {
+    const port = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('listener not ready')), 5000)
+      child.stdout.once('data', (chunk) => {
+        clearTimeout(timer)
+        resolve(Number(String(chunk).trim()))
+      })
+    })
+    assert.ok(port > 0)
+    assert.deepEqual(await killStuckAdbServer(port), [])
+    assert.equal(child.exitCode, null, '非 adb 监听者不能被误杀')
+  } finally {
+    child.kill('SIGKILL')
+  }
+})
+
+test('adbServerRestart：kill-server 后仍被 adb 监听 → SIGKILL 僵尸 server → 再 start-server', async () => {
+  const { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } = await import('node:fs')
+  const { spawn } = await import('node:child_process')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { adbServerRestart } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-adbrestart-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-adb-restart.mjs')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+
+  // 假 ps：让 killStuckAdbServer 认为这个监听 pid 是 adb（真 lsof 找到的是我们的 node listener）
+  const shimDir = path.join(dir, 'shim')
+  await (await import('node:fs/promises')).mkdir(shimDir, { recursive: true })
+  const fakePs = path.join(shimDir, 'ps')
+  writeFileSync(fakePs, '#!/bin/sh\necho /fake/android/platform-tools/adb\n')
+  chmodSync(fakePs, 0o755)
+
+  const argvFile = path.join(dir, 'argv.jsonl')
+  writeFileSync(argvFile, '')
+  const logFile = path.join(dir, 'adb.501.log')
+  writeFileSync(logFile, 'x'.repeat(100))
+
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>process.stdout.write(String(s.address().port)+'\\n'))",
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  )
+  const oldPath = process.env.PATH
+  const oldAdb = process.env.ROKID_REMOTE_ADB
+  const oldArgv = process.env.FAKE_ADB_ARGV
+  process.env.PATH = `${shimDir}:${oldPath}`
+  process.env.ROKID_REMOTE_ADB = fakeAdb
+  process.env.FAKE_ADB_ARGV = argvFile
+  try {
+    const port = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('listener not ready')), 5000)
+      child.stdout.once('data', (chunk) => {
+        clearTimeout(timer)
+        resolve(Number(String(chunk).trim()))
+      })
+    })
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    const out = await adbServerRestart({ port, logPaths: [logFile], logMaxBytes: 50 })
+    await exited
+    assert.match(out, new RegExp('killed stuck adb server: ' + child.pid))
+    assert.match(out, /trimmed adb server log/)
+    assert.equal(statSync(logFile).size, 0)
+    assert.deepEqual(
+      readFileSync(argvFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      [['kill-server'], ['start-server']],
+    )
+  } finally {
+    process.env.PATH = oldPath
+    if (oldAdb === undefined) delete process.env.ROKID_REMOTE_ADB
+    else process.env.ROKID_REMOTE_ADB = oldAdb
+    if (oldArgv === undefined) delete process.env.FAKE_ADB_ARGV
+    else process.env.FAKE_ADB_ARGV = oldArgv
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+})
+
+test('adbServerRestart：端口没有残留监听者时走正常路径，不杀进程', async () => {
+  const { chmodSync, mkdtempSync, readFileSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { adbServerRestart } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-adbrestart-normal-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-adb-restart.mjs')
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const argvFile = path.join(dir, 'argv.jsonl')
+  writeFileSync(argvFile, '')
+
+  const oldAdb = process.env.ROKID_REMOTE_ADB
+  const oldArgv = process.env.FAKE_ADB_ARGV
+  process.env.ROKID_REMOTE_ADB = fakeAdb
+  process.env.FAKE_ADB_ARGV = argvFile
+  try {
+    const out = await adbServerRestart({ port: 1, logPaths: [], logMaxBytes: 50 })
+    assert.doesNotMatch(out, /killed stuck adb server/)
+    assert.deepEqual(
+      readFileSync(argvFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      [['kill-server'], ['start-server']],
+    )
+  } finally {
+    if (oldAdb === undefined) delete process.env.ROKID_REMOTE_ADB
+    else process.env.ROKID_REMOTE_ADB = oldAdb
+    if (oldArgv === undefined) delete process.env.FAKE_ADB_ARGV
+    else process.env.FAKE_ADB_ARGV = oldArgv
+  }
+})

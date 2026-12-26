@@ -3,6 +3,11 @@
 本文件记录 Rokid Remote 的版本变更，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- adb server 卡死在 kill-server 退出流程时（adb 33.0.1 实测：`adb_server_cleanup()` 的 `kick_all_transports()` 阻塞在 `std::thread::join()`，5037 一直被占，之后所有 adb 命令报 `ADB server didn't ACK` / `Address already in use`）watchdog 的重启自愈彻底失效：`adbServerRestart()` 现在在 kill-server 后检查 5037 是否还被监听，确认是 adb 进程后 SIGKILL 掉僵尸 server 再 start-server（非 adb 监听者不动），并在重启前截断超过 20MB 的 adb server 日志。
+
 ## [1.9.0] - 2026-12-25
 
 ### Added
