@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Changed
+- 适配 DSH **0.4.0-rc.1**：`package.json` 增加 `engines.dsh: "^0.4.0-rc.1"`（只声明 0.4.x，不兼容 0.3，不依赖 version exemption）；`dsh.client.inject` 对应的 `@deepseek-ai/dsh-client-locale` / `@deepseek-ai/dsh-client-ui-slots` peerDependencies 升到 `^0.4.0-rc.1`；`react` peer 范围改为 `^18.2.0 || ^19.3.1`（DSH 0.4 宿主 React 19，独立 Web 版保留 React 18）；`@deepseek-ai/cordis` 的 `^4.0.5` 已覆盖宿主 4.3.0，无需放宽。
+- DSH 0.4 右侧栏 API 迁移：会话头 utilities 入口改为通过原生 `ctx.sidebarRight.openTab('rokid-remote')` 打开/聚焦当前会话页签，并用 `ctx.sidebarRightTabs.register()` 登记页签类型（`id`/`kind` 均为 `rokid-remote`，含引导入口卡片），移除 better-sidebar 适配与 `ctx.inject(['betterSidebar'])`；`exports.inject` 现为 `['slots', 'sidebarRight', 'sidebarRightTabs']`。正文/标题仍走 `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title` 槽，正文通过宿主注入的 `useTabInfo()` 读取 `tab.visible` 驱动会话头按钮选中态；左侧栏 `sidebar.panellist` + `main` 与 `/remote/*` 路由 API 不变。
+
 ### Fixed
 - adb server 卡死在 kill-server 退出流程时（adb 33.0.1 实测：`adb_server_cleanup()` 的 `kick_all_transports()` 阻塞在 `std::thread::join()`，5037 一直被占，之后所有 adb 命令报 `ADB server didn't ACK` / `Address already in use`）watchdog 的重启自愈彻底失效：`adbServerRestart()` 现在在 kill-server 后检查 5037 是否还被监听，确认是 adb 进程后 SIGKILL 掉僵尸 server 再 start-server（非 adb 监听者不动），并在重启前截断超过 20MB 的 adb server 日志。
 

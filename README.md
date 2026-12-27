@@ -136,6 +136,8 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 
 ## 安装（桌面 profile）
 
+当前版本只适配 **DSH 0.4.0-rc.1**（`package.json` 的 `engines.dsh: "^0.4.0-rc.1"`，不兼容 DSH 0.3.x）。右侧栏入口使用 DSH 0.4 原生 `sidebarRightTabs.register` + `sidebarRight.openTab`，正文/标题走 `sidebar.right.pane.tab` 槽并用宿主注入的 `useTabInfo()` 读取可见态；不再依赖 better-sidebar 服务。宿主提供 React 19，独立 Web 版仍使用本地 React 18；`peerDependencies.react` 同时接受两者。
+
 ```sh
 cd ~/.dsh/profiles/desktop
 pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote
@@ -143,7 +145,7 @@ pnpm add file:/Users/chenlin/Documents/GitHub/rokid-remote/plugins/command-cente
 ```
 
 把 `rokid-remote`（以及可选的 `rokid-remote-command-center`）加入 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
-当前桌面 profile 以 `link:` 方式安装（`"rokid-remote": "link:/Users/chenlin/Documents/GitHub/rokid-remote"`，`node_modules/rokid-remote` 是指向仓库的软链）：改完代码在 DSH 里重载 bundle 即可生效；`file:` 是拷贝安装，改完需重新 `pnpm install` 或直接覆盖 profile 的 `node_modules/rokid-remote/` 再重启。
+当前桌面 profile 以 `link:` 方式安装（`"rokid-remote": "link:/Users/chenlin/Documents/GitHub/rokid-remote"`，`node_modules/rokid-remote` 是指向仓库的软链）：改完代码在 DSH 里重载 bundle 即可生效；`file:` 是拷贝安装，改完需重新 `pnpm install` 或直接覆盖 profile 的 `node_modules/rokid-remote/` 再重启。重载后在插件管理里确认 `rokid-remote` 不再报 `incompatible-version` 且状态为 enabled/ready，再从会话头 utilities 图标或左侧栏入口打开面板验证。
 
 ## 独立 Web 版（浏览器直开）
 

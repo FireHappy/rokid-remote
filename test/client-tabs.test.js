@@ -219,35 +219,33 @@ test('客户端「显示」来源同步：设备端真相同步后持久化，�
 })
 
 
-test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全局面板，保留右侧栏 tab 并在 dispose 清理', () => {
+test('客户端 DSH 0.4 入口：登记原生 sidebarRightTabs 类型 + sidebar.panellist/main + tab 槽，并在 dispose 清理', () => {
   const { exports } = loadClient({ search: '?panel=left-rail' })
   const registrations = []
   const cleanups = []
-  const betterTabs = []
+  const tabTypes = []
   const ctx = {
     effect(fn) {
       const dispose = fn()
       if (typeof dispose === 'function') cleanups.push(dispose)
       return dispose
     },
-    inject(_deps, cb) {
-      const dispose = cb({
-        get: (name) =>
-          name === 'betterSidebar'
-            ? {
-                registerTab(options) {
-                  betterTabs.push(options)
-                  return () => {
-                    const index = betterTabs.indexOf(options)
-                    if (index >= 0) betterTabs.splice(index, 1)
-                  }
-                },
-              }
-            : undefined,
-      })
-      return () => {
-        if (typeof dispose === 'function') dispose()
-      }
+    inject() {
+      throw new Error('DSH 0.4 不再使用 better-sidebar / ctx.inject 旧适配路径')
+    },
+    sidebarRight: {
+      openTab() {
+        throw new Error('本用例不应打开页签')
+      },
+    },
+    sidebarRightTabs: {
+      register(definition) {
+        tabTypes.push(definition)
+        return () => {
+          const index = tabTypes.indexOf(definition)
+          if (index >= 0) tabTypes.splice(index, 1)
+        }
+      },
     },
     slots: {
       inject(_name, cb) {
@@ -268,6 +266,8 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
   }
   exports.apply(ctx)
 
+  assert.deepEqual(Array.from(exports.inject), ['slots', 'sidebarRight', 'sidebarRightTabs'], '插件声明注入 DSH 0.4 原生右侧栏服务')
+
   const left = registrations.find((item) => item.options.name === 'sidebar.panellist')
   assert.ok(left, '应注册 DSH 左侧栏面板入口 sidebar.panellist')
   assert.equal(left.options.id, 'rokid-remote')
@@ -280,7 +280,6 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
   const main = registrations.find((item) => item.options.name === 'main' && item.options.key === 'rokid-remote')
   assert.ok(main, '应注册 main keyed 全局面板（与左侧栏 id 对应）')
   assert.equal(typeof main.component, 'function')
-  // 真实 main 是 root scope，不传 sessionId；面板需靠稳定 panelKey 保持会话配置
   const mainVNode = main.component({})
   assert.equal(mainVNode.type, 'div', 'main 面板外层应渲染容器')
   const outerChildren = mainVNode.props.children
@@ -291,22 +290,34 @@ test('客户端 DSH 左侧栏入口：注册 sidebar.panellist 图标 + main 全
   assert.equal(panelVNode.props.panelKey, 'rokid-remote-main', '全局面板应使用稳定 panelKey 而非随机 tab 会话')
   assert.equal(panelVNode.props.sessionId, '')
 
-  // 保留原右侧栏原生 tab / betterSidebar / 标题槽注册
+  // DSH 0.4 原生右侧栏类型与引导入口
+  assert.equal(tabTypes.length, 1, '应通过 sidebarRightTabs 登记原生页签类型')
+  const tabType = tabTypes[0]
+  assert.equal(tabType.id, 'rokid-remote')
+  assert.equal(tabType.kind, 'rokid-remote')
+  assert.equal(tabType.title(), 'Rokid Remote')
+  assert.equal(tabType.guide.length, 1)
+  assert.equal(tabType.guide[0].id, 'rokid-remote')
+  assert.equal(tabType.guide[0].title(), 'Rokid Remote')
+  assert.match(tabType.guide[0].description(), /scrcpy/)
+  assert.equal(typeof tabType.guide[0].icon, 'function')
+
+  // 正文 / 标题 / 会话头入口仍走原生槽
   assert.ok(registrations.some((item) => item.options.name === 'sidebar.right.pane.tab' && item.options.key === 'rokid-remote'))
   assert.ok(registrations.some((item) => item.options.name === 'sidebar.right.pane.tab.title' && item.options.key === 'rokid-remote'))
-  assert.equal(betterTabs.length, 1, 'better-sidebar 接管时仍应注册右侧页签')
-  assert.equal(betterTabs[0].id, 'rokid-remote')
+  assert.ok(registrations.some((item) => item.options.name === 'conversation.session.header.utilities' && item.options.id === 'rokid-remote-header'))
 
   for (const dispose of cleanups) dispose()
   assert.equal(registrations.length, 0, '插件卸载应清理所有 slot 注册')
+  assert.equal(tabTypes.length, 0, '插件卸载应注销原生右侧栏 tab 类型')
 })
 
-test('客户端 DSH 会话头 utilities 入口：注册图标按钮，点击打开右侧栏 Rokid Remote 页签并上报可见态', () => {
+test('客户端 DSH 0.4 会话头 utilities 入口：注册图标按钮，点击原生 sidebarRight.openTab 打开页签并上报可见态', () => {
   // 真实 DSH root font-size=16px（缩放 16/14≈1.14）：按钮 27px、左距 5px、圆角 7px、图标 16px
   const { exports } = loadClient({ search: '?panel=header-entry', rootFontSize: 16 })
   const registrations = []
   const cleanups = []
-  const betterTabs = []
+  const tabTypes = []
   const opened = []
   const ctx = {
     effect(fn) {
@@ -314,27 +325,19 @@ test('客户端 DSH 会话头 utilities 入口：注册图标按钮，点击打�
       if (typeof dispose === 'function') cleanups.push(dispose)
       return dispose
     },
-    inject(_deps, cb) {
-      const dispose = cb({
-        get: (name) =>
-          name === 'betterSidebar'
-            ? {
-                registerTab(options) {
-                  betterTabs.push(options)
-                  return () => {
-                    const index = betterTabs.indexOf(options)
-                    if (index >= 0) betterTabs.splice(index, 1)
-                  }
-                },
-                openTab(seed, scope) {
-                  opened.push({ seed, scope })
-                },
-              }
-            : undefined,
-      })
-      return () => {
-        if (typeof dispose === 'function') dispose()
-      }
+    sidebarRightTabs: {
+      register(definition) {
+        tabTypes.push(definition)
+        return () => {
+          const index = tabTypes.indexOf(definition)
+          if (index >= 0) tabTypes.splice(index, 1)
+        }
+      },
+    },
+    sidebarRight: {
+      openTab(...args) {
+        opened.push(args)
+      },
     },
     slots: {
       inject(_name, cb) {
@@ -364,6 +367,7 @@ test('客户端 DSH 会话头 utilities 入口：注册图标按钮，点击打�
 
   const configured = header.options.inject('sess-header')
   const wrapperVNode = header.component(configured)
+  assert.equal(typeof wrapperVNode.props.openPanel, 'function', '会话头入口通过原生 controller 打开页签')
   const buttonVNode = wrapperVNode.type(wrapperVNode.props)
   assert.equal(buttonVNode.type, 'button')
   assert.match(buttonVNode.props.title, /Rokid Remote/)
@@ -380,23 +384,19 @@ test('客户端 DSH 会话头 utilities 入口：注册图标按钮，点击打�
   assert.equal(svgVNode.props.width, 16)
 
   buttonVNode.props.onClick()
-  assert.equal(opened.length, 1, '点击应通过 better.openTab 打开右侧栏页签')
-  assert.deepEqual(Object.assign({}, opened[0].seed), { type: 'rokid-remote' })
-  assert.deepEqual(Object.assign({}, opened[0].scope), { sessionId: 'sess-header' })
+  assert.equal(opened.length, 1, '点击应通过 DSH 0.4 原生 sidebarRight.openTab 打开右侧栏页签')
+  assert.deepEqual(Array.from(opened[0]), ['rokid-remote'], 'openTab 只用当前会话的页签 kind（原生 controller 不含 sessionId 参数）')
 
-  // better-sidebar 与原生槽两条渲染路径都把 visible/tabSessionId 传给面板以上报选中态
-  assert.equal(betterTabs.length, 1)
-  const betterVNode = betterTabs[0].component({ scope: { sessionId: 'sess-header' }, visible: true })
-  assert.equal(betterVNode.props.sessionId, 'sess-header')
-  assert.equal(betterVNode.props.tabSessionId, 'sess-header')
-  assert.equal(betterVNode.props.visible, true)
+  // 原生槽主体通过 useTabInfo 读取可见态并将 visible/tabSessionId 传给面板
   const native = registrations.find((item) => item.options.name === 'sidebar.right.pane.tab' && item.options.key === 'rokid-remote')
-  const nativeVNode = native.component({ sessionId: 'sess-header', useTabInfo: () => ({ tab: { visible: false } }) })
-  assert.equal(nativeVNode.props.sessionId, 'sess-header')
-  assert.equal(nativeVNode.props.tabSessionId, 'sess-header')
-  assert.equal(nativeVNode.props.visible, false)
+  const visibleVNode = native.component({ sessionId: 'sess-header', useTabInfo: () => ({ tab: { visible: true } }) })
+  assert.equal(visibleVNode.props.sessionId, 'sess-header')
+  assert.equal(visibleVNode.props.tabSessionId, 'sess-header')
+  assert.equal(visibleVNode.props.visible, true)
+  const hiddenVNode = native.component({ sessionId: 'sess-header', useTabInfo: () => ({ tab: { visible: false } }) })
+  assert.equal(hiddenVNode.props.visible, false)
 
   for (const dispose of cleanups) dispose()
   assert.equal(registrations.length, 0, '插件卸载应清理所有 slot 注册（含会话头入口）')
-  assert.equal(betterTabs.length, 0, '插件卸载应注销 betterSidebar tab')
+  assert.equal(tabTypes.length, 0, '插件卸载应注销原生右侧栏 tab 类型')
 })

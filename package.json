@@ -32,6 +32,9 @@
     "test:opencode": "node --test \"opencode/test/*.test.mjs\"",
     "standalone": "node standalone/server.js"
   },
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -46,9 +49,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.5",
-    "@deepseek-ai/dsh-client-locale": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-slots": "^0.3.0-rc.1",
-    "react": "^18.2.0"
+    "@deepseek-ai/dsh-client-locale": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.4.0-rc.1",
+    "react": "^18.2.0 || ^19.3.1"
   },
   "dependencies": {
     "werift": "0.29.3"
