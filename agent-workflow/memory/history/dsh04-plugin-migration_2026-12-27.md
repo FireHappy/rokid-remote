@@ -30,4 +30,4 @@ DSH 从 0.3 升级到 0.4.0-rc.1 后，`rokid-remote@1.9.0` 被 `plugin_manager`
 ## 关联
 
 - 任务：`agent-workflow/tasks/dev/done/DEV-054.md`（状态 done，完成日期 2026-12-27）。
-- 合入 commit：`4394114`（main）；实现 commit：`4236ef8`。
+- 合入合并提交：`025897a`（main，其后 awf 自动账本提交 `4394114`）；实现 commit：`4236ef8`。
