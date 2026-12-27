@@ -7,4 +7,3 @@
 | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | DEV-031 | P1 | active | lead | 回退 DEV-030 性能优化并定位投屏不稳定根因 |
-| DEV-054 | P1 | review | lead | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 |

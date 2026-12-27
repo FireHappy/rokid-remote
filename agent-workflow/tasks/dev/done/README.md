@@ -50,3 +50,4 @@
 | DEV-051 | P1 | 会话头 utilities 图标行缺少 Rokid Remote 入口（DEV-050 目标面误判） | 2026-12-25 |
 | DEV-052 | P1 | 发版 v1.9.0（DSH 会话头图标入口 + 左侧栏入口 + 解码器自愈修复） | 2026-12-25 |
 | DEV-053 | P1 | adb kill-server 卡死占住 5037：adbServerRestart 升级 SIGKILL 僵尸 server + 截断超限日志 | 2026-12-26 |
+| DEV-054 | P1 | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 | 2026-12-27 |

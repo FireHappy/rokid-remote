@@ -11,14 +11,12 @@
 | dev | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | dev | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | dev | DEV-031 | P1 | active | lead | 回退 DEV-030 性能优化并定位投屏不稳定根因 |
-| dev | DEV-054 | P1 | review | lead | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 |
 
 ## 等人拍板
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
 | dev | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
-| dev | DEV-054 | P1 | review | lead | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 |
 
 ## 待处理
 
@@ -31,6 +29,7 @@
 
 | 工作流 | 任务ID | 优先级 | 描述 | 完成日期 |
 |--------|--------|--------|------|----------|
+| dev | DEV-054 | P1 | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 | 2026-12-27 |
 | dev | DEV-053 | P1 | adb kill-server 卡死占住 5037：adbServerRestart 升级 SIGKILL 僵尸 server + 截断超限日志 | 2026-12-26 |
 | dev | DEV-044 | P1 | MRC 本地网络权限失效自愈（跨宿主 failover + 一键修复） | 2026-12-25 |
 | dev | DEV-045 | P1 | 发版 v1.7.2（本地网络自愈 + 面板修复） | 2026-12-25 |
@@ -38,7 +37,6 @@
 | dev | DEV-047 | P1 | scrcpy 独立服务 + active/standby 仲裁 + 修复跨宿主清理互杀 | 2026-12-25 |
 | dev | DEV-048 | P1 | 发版 v1.8.0（scrcpy 独立服务 + active/standby 仲裁 + adb/清理修复） | 2026-12-25 |
 | dev | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
-| dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 
-*最后更新：2026-12-27 16:50*
+*最后更新：2026-12-27 16:53*
 <!-- awf:status:end -->
