@@ -2,6 +2,9 @@
 name: rokid-remote
 description: 使用 Rokid Remote 插件投屏、控制 Rokid Station3（面板操作 / /remote/* 接口 / 47654 桥工具 / agent 自动化 / 排障）
 whenToUse: 当需要投屏、点击/滑动/按键、相机接管、UXR 测试模式，或排查面板黑屏、连不上、桥不通、延迟高时加载；本仓库自身开发也先读本技能
+lifecycle: active
+last_reviewed: 2026-12-28
+review_after: 2027-03-31
 ---
 
 # Rokid Remote 使用手册（人 + agent）
@@ -131,7 +134,7 @@ bash /Users/chenlin/.agents/skills/mac-ocr/scripts/ocr.sh /tmp/g.png        # �
 bash /Users/chenlin/.agents/skills/mac-ocr/scripts/ocr.sh /tmp/g.png --json # 带坐标（origin 左下）
 ```
 
-### 5.4 点一个按钮（不依赖面板）
+### 5.5 点一个按钮（不依赖面板）
 
 ```sh
 # 1) 激活相机控制器（否则 hit-test 可能没鼠标射线）
@@ -143,7 +146,7 @@ curl -s ... -d '{"tool":"input.click_down","args":{}}' ...
 curl -s ... -d '{"tool":"input.click_up","args":{}}' ...
 ```
 
-### 5.5 直连设备桥（绕过插件版本/白名单，仅本机可用）
+### 5.6 直连设备桥（绕过插件版本/白名单，仅本机可用）
 
 `adb forward` 后桥在本机 `127.0.0.1:47654`，Node/浏览器都可以直连：
 
@@ -160,11 +163,11 @@ ws.onmessage = (ev) => console.log(ev.data)
 | 症状 | 先查 | 处理 |
 | --- | --- | --- |
 | 面板空白/一直「流断开，重连中」 | `/remote/state` 的 `device.connected`；`/remote/scrcpy` 的 `sessions` | 设备掉线先 `adb connect`；有会话但没 clients 检查 WS 鉴权/插件进程 |
-| 反复进出面板「闪一下黑」 | 会话日志 `[scrcpy]`；面板版本 | v1.0.0 已修（config 先于帧 + 客户端等 config 建解码器）；旧进程需刷新/重启 DSH |
+| 反复进出面板「闪一下黑」 | 会话日志 `[scrcpy]`；面板版本 | 已修复（config 先于帧 + 客户端等 config 建解码器）；旧进程需刷新/重启 DSH |
 | 画面全黑但眼镜里有内容 | `dumpsys SurfaceFlinger` 里 `isSecure=true` 的合成层 | secure 层内容 shell 级采集拿不到（screencap/scrcpy 都会黑），只能换画面源或让 app 走非 secure surface |
 | 相机接管失败 | `POST /remote/bridge {"tool":"sdk.state"}` | 先看桥是否 `forwarded/reachable`；`bridge-no-listener`＝app 没起桥（app 没集成 RokidRemote 或没运行） |
 | `adb ... device not found` | `adb devices`、设备 WiFi | 插件有 5/10/20/30s 退避重连；手动 `adb disconnect <serial> && adb connect <serial>` |
-| 点击漂/不跟手 | 设备端是否画了光标；桥 RTT | 面板本地光标已回滚到 v1.0.0 行为；控延迟优先看 WiFi（5GHz/重传率）与设备负载 |
+| 点击漂/不跟手 | 设备端是否画了光标；桥 RTT | 面板本地光标已使用兼容回滚逻辑；控延迟优先看 WiFi（5GHz/重传率）与设备负载 |
 | 面板改了没生效 | 改的是 `lib/*`（服务端）还是 `client.js`（客户端） | 客户端刷新即可；服务端需重启 DSH |
 
 **部署坑**：profile 里 `~/.dsh/profiles/desktop/node_modules/rokid-remote` 是**硬链接快照**，`pnpm install` 不会因 `file:` 目录内容变化而刷新——改完代码要手动 `cp` 覆盖对应文件，再按上表刷新/重启。
@@ -173,11 +176,11 @@ ws.onmessage = (ev) => console.log(ev.data)
 
 ```sh
 node --check lib/index.js && node --check lib/client.js && node --check src/device.js && node --check src/bridge.js
-node --test "test/*.test.js"        # 50/50
+node --test "test/*.test.js"        # 以当前仓库测试输出为准
 ./agent-workflow/check_workflow.sh  # 账本/框架校验
 ```
 
-发版：`package.json` 版本 + `CHANGELOG.md` → 本地 commit + 注释 tag（当前 `v1.0.0`），**不 push**，推送由用户触发。
+发版：从 `package.json` 读取当前版本（当前为 `1.9.0`，不要从本技能抄旧版本）+ `CHANGELOG.md` → 本地 commit + 注释 tag，**不 push**，推送由用户触发。
 
 ## 8. 注意事项
 
