@@ -137,7 +137,9 @@ export async function createScrcpyService(options = {}) {
   const scrcpyTtl =
     Number(options.leaseTtlMs ?? process.env.ROKID_REMOTE_SCRCPY_LEASE_TTL_MS) > 0
       ? Number(options.leaseTtlMs ?? process.env.ROKID_REMOTE_SCRCPY_LEASE_TTL_MS)
-      : DEFAULT_LEASE_TTL_MS
+      : Number(process.env.ROKID_REMOTE_LEASE_TTL_MS) > 0
+        ? Number(process.env.ROKID_REMOTE_LEASE_TTL_MS)
+        : DEFAULT_LEASE_TTL_MS
   const lease =
     options.lease ??
     new DeviceLease({

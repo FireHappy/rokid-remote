@@ -107,3 +107,25 @@ test('lease: 陈旧锁自动清理；活跃锁等待超时抛错且不会无锁�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('lease: TTL env 通用名 ROKID_REMOTE_LEASE_TTL_MS 生效，旧 MRC 名兼容，显式 ttlMs 优先', () => {
+  const prevGeneric = process.env.ROKID_REMOTE_LEASE_TTL_MS
+  const prevOld = process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-lease-env-'))
+  try {
+    delete process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+    process.env.ROKID_REMOTE_LEASE_TTL_MS = '4321'
+    assert.equal(new DeviceLease({ dir }).ttlMs, 4321, '通用 env 生效')
+    assert.equal(new DeviceLease({ dir, ttlMs: 999 }).ttlMs, 999, '显式 ttlMs 优先')
+
+    delete process.env.ROKID_REMOTE_LEASE_TTL_MS
+    process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS = '2468'
+    assert.equal(new DeviceLease({ dir }).ttlMs, 2468, '旧 MRC env 仍兼容')
+  } finally {
+    if (prevGeneric === undefined) delete process.env.ROKID_REMOTE_LEASE_TTL_MS
+    else process.env.ROKID_REMOTE_LEASE_TTL_MS = prevGeneric
+    if (prevOld === undefined) delete process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+    else process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS = prevOld
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

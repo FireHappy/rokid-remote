@@ -611,6 +611,21 @@ export class ScrcpyHub {
    * _leaseTick/_suspendForLease 立即让出；倒计时到期且仍无客户端才停会话并删 entry。
    * 复用 idleTimer 字段：addClient/stop/removeClient 本就会清它。
    */
+  /**
+   * 后台宽限到期的「停会话」动作：只停 scrcpy 会话，**保留 entry 与仍在的隐藏 WS 连接**。
+   * 隐藏窗口只发 presence 不关 WS（lib/client.js stream effect），保留 entry 后窗口重新可见时
+   * updatePresence(visible=true) → _selectActive → _ensureStarted 即可重新起会话；
+   * 若到期时已没有任何客户端（WS 早断了）才删 entry。绝不能只删 entry 不通知客户端，否则
+   * 客户端停在 standby 且不会再发 open，界面永久卡住。
+   */
+  _stopSessionForBackground(entry) {
+    this._clearLeaseTimer(entry)
+    this._releaseActiveSession(entry).catch(() => {})
+    if (this.entries.get(entry.key) === entry && !entry.clients.size && !entry.session) {
+      this.entries.delete(entry.key)
+    }
+  }
+
   _scheduleBackgroundRelease(entry) {
     if (this.disposed) return
     if (entry.idleTimer) {
@@ -618,9 +633,7 @@ export class ScrcpyHub {
       entry.idleTimer = null
     }
     if (!(this.bgGraceMs > 0)) {
-      this._clearLeaseTimer(entry)
-      this._releaseActiveSession(entry).catch(() => {})
-      if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+      this._stopSessionForBackground(entry)
       return
     }
     entry.idleTimer = setTimeout(() => {
@@ -630,9 +643,7 @@ export class ScrcpyHub {
         (client) => this._isOpen(client) && (!client.presence || client.presence.visible !== false),
       )
       if (anyVisible) return
-      this._clearLeaseTimer(entry)
-      this._releaseActiveSession(entry).catch(() => {})
-      if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+      this._stopSessionForBackground(entry)
     }, this.bgGraceMs)
     entry.idleTimer.unref && entry.idleTimer.unref()
   }
