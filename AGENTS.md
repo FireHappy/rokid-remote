@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:18769f8a -->
+<!-- awf:begin v1 digest:d79d2359 -->
 # Rokid Remote
 
 DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
@@ -41,7 +41,7 @@ DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
 
 当前项目：`worker`（reports_to: `manager`）；开工先读 `~/.agents/skills/agent-workflow-scaffold/references/roles/worker.md`。
 
-共享协议（`worker_role`、协调分级/升级门槛、`项目级 lead`、请求确认/需求上报卡、Trigger 提案）见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`；正常完成靠 awf-watchdog 自动终态卡/本地通知（默认 actionable 下所有终态只落本地 inbox 可拉取、不注入会话；唯一默认推送=needs_decision 请求确认/需求上报；`--notify all` 才推送六态终态卡；不手写回执），仅阻塞/需确认用固定标题「⚙️ AWF 工作流 · 请求确认 ！」短卡（主体=判断型问题 + 选项）；**完成前自评**：普通实现无未决风险 → 正常完成；属需确认情景 → 发 `[待确认]` 待确认卡，确认前不收尾、不归档（见 `roles/worker.md`）；程序守卫（DEV-354）：未 ack 的 `[待确认]` 卡期间 awf-watchdog 不自动置 done / 不发终态卡 / 不自动归档锚点（任务 `blocked` + `pending_confirm`），`awf-watchdog inbox --ack` 后恢复；`awf-watchdog` 按发起项目角色强制门禁（Worker/Trigger 不得跨项目派发，只可用 `--report` 向 Manager 项目回报）。
+共享协议（`worker_role`、协调分级/升级门槛、`项目级 lead`、请求确认/需求上报卡、Trigger 提案）见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`；正常完成靠 awf-watchdog 自动终态卡/本地通知（默认 actionable 下所有终态只落本地 inbox 可拉取、不注入会话；唯一默认推送=needs_decision 请求确认/需求上报；`--notify all` 才推送六态终态卡；不手写回执），仅阻塞/需确认用固定标题「⚙️ AWF 工作流 · 请求确认 ！」短卡（主体=判断型问题 + 选项）；**完成前自评**：普通实现无未决风险 → 正常完成；属需确认情景 → 发 `[待确认]` 待确认卡，确认前不收尾、不归档（见 `roles/worker.md`）；程序守卫（DEV-354）：未 ack 的 `[待确认]` 卡期间 awf-watchdog 不自动置 done / 不发终态卡 / 不自动归档锚点（任务 `blocked` + `pending_confirm`），`awf-watchdog inbox --ack` 后恢复；`awf-watchdog` 按发起项目角色强制门禁：Worker/Trigger 默认不得派发，仅用户在当前会话明确要求时显式 `--user-authorized` 或只可用 `--report` 向 Manager 项目回报（其它门禁照旧）。
 
 ## 自动通知过滤与状态查询（DEV-115）
 

@@ -125,7 +125,7 @@
 
 `project.yaml` 的 `worker_role: manager|worker|trigger`（未填 = worker）决定角色；当前角色职责/禁止项/需求上报唯一 owner 见 `~/.agents/skills/agent-workflow-scaffold/references/roles/<role>.md`。
 
-共享协议（`worker_role`、协调分级/升级门槛、`项目级 lead`、请求确认/需求上报卡、Trigger 提案、权限校验）见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`；正常完成靠 awf-watchdog 自动终态通知（默认 actionable 下所有终态只落本地 inbox 可拉取、不注入会话；唯一默认推送=needs_decision 请求确认/需求上报；`--notify all` 才推送六态终态卡；不手写回执），仅阻塞/需确认用固定标题「⚙️ AWF 工作流 · 请求确认 ！」短卡；**完成前自评**：Worker 完成前按角色卡判断是否需确认（普通实现无未决风险 → 正常完成；属需确认情景 → 同一固定标题短卡、`[待确认]` 前缀，确认前不收尾、不归档；程序守卫（DEV-354）：未 ack 的 `[待确认]` 卡期间 awf-watchdog 不自动置 done / 不发终态卡 / 不自动归档锚点（`blocked` + `pending_confirm`），ack 后恢复）；`awf-watchdog send` 按发起方角色强制门禁（非 manager 拒绝派发，Worker/Trigger 仅可用 `--report` 向 Manager 项目回报，细节见 `agent-dispatch/SKILL.md`）。
+共享协议（`worker_role`、协调分级/升级门槛、`项目级 lead`、请求确认/需求上报卡、Trigger 提案、权限校验）见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`；正常完成靠 awf-watchdog 自动终态通知（默认 actionable 下所有终态只落本地 inbox 可拉取、不注入会话；唯一默认推送=needs_decision 请求确认/需求上报；`--notify all` 才推送六态终态卡；不手写回执），仅阻塞/需确认用固定标题「⚙️ AWF 工作流 · 请求确认 ！」短卡；**完成前自评**：Worker 完成前按角色卡判断是否需确认（普通实现无未决风险 → 正常完成；属需确认情景 → 同一固定标题短卡、`[待确认]` 前缀，确认前不收尾、不归档；程序守卫（DEV-354）：未 ack 的 `[待确认]` 卡期间 awf-watchdog 不自动置 done / 不发终态卡 / 不自动归档锚点（`blocked` + `pending_confirm`），ack 后恢复）；`awf-watchdog send` 按发起方角色强制门禁：非 manager 默认拒绝派发，Worker/Trigger 仅当用户在当前会话明确要求时显式 `--user-authorized`（task 记 `user_authorized: true` 审计）或 `--report` 向 Manager 项目回报，其它门禁照旧，细节见 `agent-dispatch/SKILL.md`。
 
 ### 自动通知过滤与状态查询（DEV-115）
 
