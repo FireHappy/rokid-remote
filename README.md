@@ -26,9 +26,9 @@
 | 服务端 | `lib/index.js` | `/remote/*` 路由与 WS 升级：设备状态、截屏、tap/swipe/key、刷新、桥透传、Display 切换、scrcpy 流/控制 WS、MRC 起停与流 WS；adb watchdog（5s 检查、5/10s 退避、连续 3 次失败重启 adb server） |
 | 设备层 | `src/device.js` | adb 封装（设备发现、详情、Display、配置持久化、截屏、坐标换算、输入注入、connect 输出校验） |
 | scrcpy | `src/scrcpy/` | scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、AU 组装、触摸注入、display_id 选择、直连传输 |
-| 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；active/standby 抢占仲裁（presence + 抢占租约，只给 active 发帧，失焦保留、隐藏释放）；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
+| 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；active/standby 抢占仲裁（presence + 抢占租约，只给 active 发帧，失焦保留、隐藏进后台宽限（默认 5 分钟，`bgGraceMs`，被 focused 抢占即让出）；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
 | scrcpy 独立服务 | `src/scrcpy/service.js`、`src/scrcpy/service-client.js`、`standalone/scrcpy-service.js` | 本机唯一 scrcpy gateway（registry `scrcpy-service.json`，默认 45740，token 鉴权）与宿主发现/拉起/代理；独立租约目录 `scrcpy-leases/` |
-| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（presence 仲裁 + 可选抢占租约：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连）、`service.js` / `service-client.js` / `lease.js`（独立 MRC 服务、宿主流代理与占有率租约） |
+| MRC 上游 / 中枢 | `src/mrc/` | `upstream.js`（werift 接设备 WebRTC，设备侧唯一 viewer）、`rtp-h264.js`（RTP→Annex-B AU）、`hub.js`（presence 仲裁 + 可选抢占租约：只向 active 窗口发帧、standby 不断连、90s 宽限、PLI 关键帧请求、断线退避重连）、`service.js` / `service-client.js`（独立 MRC 服务、宿主流代理）；租约实现共用 `src/lease.js` 的 `DeviceLease` |
 | WebSocket | `src/ws.js` | 极简 RFC 6455 服务端（握手/掩码/分片/ping-pong），不依赖 `ws` 包；HTTP 流与 MRC 流/控制共用 |
 | 控制通道 | `src/bridge.js` + `src/ws.js` | 桥协议校验、`adb forward` 通道、探活/状态；错误区分 `bridge-no-listener / bridge-timeout / bridge-unreachable` |
 | 客户端 | `lib/client.js` | 右侧边栏页签 + DSH 会话头 utilities 图标入口（`conversation.session.header.utilities`，点击打开/聚焦右侧栏）+ DSH 左侧栏全局面板入口（`sidebar.panellist` + `main`，手写 ModuleLoader chunk，无构建步骤）：设备下拉 / 信息条（SN/电量/系统）、Display 来源下拉（MRC · Rgb/Gray + SCRCPY 各 Display）、IP 连接弹框、投屏/控制、截屏/录屏 |
@@ -113,7 +113,10 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 | `ROKID_REMOTE_MRC_SERVICE_HOST` | 独立 MRC 服务监听地址（非回环会打印安全警告） | `127.0.0.1` |
 | `ROKID_REMOTE_MRC_SERVICE_URL` | 显式指定 MRC 服务地址（不做按需拉起；不可用时 fail-open 回退内嵌） | 空 |
 | `ROKID_REMOTE_MRC_SERVICE_TOKEN` | 配合 `ROKID_REMOTE_MRC_SERVICE_URL` 指定服务鉴权 token | 空 |
-| `ROKID_REMOTE_MRC_LEASE_TTL_MS` | 抢占式租约 TTL（ms） | `5000` |
+| `ROKID_REMOTE_MRC_LEASE_TTL_MS` | MRC 抢占式租约 TTL（ms）；旧名，兼容保留 | `5000` |
+| `ROKID_REMOTE_LEASE_TTL_MS` | 通用抢占式租约 TTL（ms，优先级低于上者与 scrcpy 专用名；未显式传 ttlMs 时对 MRC/scrcpy 生效） | `5000` |
+| `ROKID_REMOTE_MRC_BG_GRACE_MS` | MRC 窗口隐藏后的后台宽限（ms，0=立即释放） | `300000` |
+| `ROKID_REMOTE_SCRCPY_BG_GRACE_MS` | scrcpy 窗口隐藏后的后台宽限（ms，0=立即停会话） | `300000` |
 | `ROKID_REMOTE_APP` | 租约 owner 的应用标识（OpenCode 插件自动设为 `OpenCode`，DSH 默认取 `.app` 包名） | 自动推断 |
 | `ROKID_REMOTE_WEB_PORT` | 独立 Web 版端口（`standalone/server.js`） | `45731` |
 | `ROKID_REMOTE_WEB_HOST` | 独立 Web 版监听地址 | `127.0.0.1` |
@@ -180,7 +183,7 @@ node standalone/server.js
 
 切换方式：`~/.rokid-remote/config.json` 写 `scrcpyTransport: "direct"`（插件入口只读这里；`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 session 时生效）。要求宿主与设备同网段（宿主按设备 IP 前 3 段选网卡）。
 
-**独立服务与 active/standby（跨宿主单上游）：** scrcpy 取流由独立服务进程 `standalone/scrcpy-service.js`（核心 `src/scrcpy/service.js`）持有每设备唯一 scrcpy 会话，registry `<配置目录>/scrcpy-service.json`（默认端口 45740，控制端点/WS 使用随机 token 鉴权），DSH / OpenCode / standalone 面板经宿主 `/remote/stream` 透明代理接入；服务不可用时 fail-open 回退进程内 `ScrcpyHub`（`ROKID_REMOTE_SCRCPY_SERVICE=0` 强制旧单进程模式）。`ScrcpyHub` 支持 presence 与抢占式租约（独立目录 `<配置目录>/scrcpy-leases/`）：可见且聚焦窗口抢占 active，失焦保留、隐藏/断开释放，只有 active 收帧，其它窗口保持 WS 收 `state:standby`，切回时补 config + 等关键帧接管；同一设备多个宿主/窗口不再各起一条 scrcpy server，也不会再在启动/停止时无条件 `kill -9` 其它宿主的 server 或删除共享固定名 jar（`scrcpy-server-<ver>` 由下次 push 原子覆盖，残留清理只在显式 `cleanupStale: true` 时执行）。MRC 与 scrcpy 是两条独立链路（独立服务/registry/端口/租约/停止），同一设备可同时开启 MRC 与 scrcpy。
+**独立服务与 active/standby（跨宿主单上游）：** scrcpy 取流由独立服务进程 `standalone/scrcpy-service.js`（核心 `src/scrcpy/service.js`）持有每设备唯一 scrcpy 会话，registry `<配置目录>/scrcpy-service.json`（默认端口 45740，控制端点/WS 使用随机 token 鉴权），DSH / OpenCode / standalone 面板经宿主 `/remote/stream` 透明代理接入；服务不可用时 fail-open 回退进程内 `ScrcpyHub`（`ROKID_REMOTE_SCRCPY_SERVICE=0` 强制旧单进程模式）。`ScrcpyHub` 支持 presence 与抢占式租约（独立目录 `<配置目录>/scrcpy-leases/`）：可见且聚焦窗口抢占 active，失焦保留、隐藏/断开进后台宽限（默认 5 分钟，`ROKID_REMOTE_SCRCPY_BG_GRACE_MS`；期间被抢占即让出；宽限期到期且无可见客户端才停会话，隐藏窗口的 WS 保持连接，重新可见时凭 presence 直接恢复新会话），只有 active 收帧，其它窗口保持 WS 收 `state:standby`，切回时补 config + 等关键帧接管；同一设备多个宿主/窗口不再各起一条 scrcpy server，也不会再在启动/停止时无条件 `kill -9` 其它宿主的 server 或删除共享固定名 jar（`scrcpy-server-<ver>` 由下次 push 原子覆盖，残留清理只在显式 `cleanupStale: true` 时执行）。MRC 与 scrcpy 是两条独立链路（独立服务/registry/端口/租约/停止），同一设备可同时开启 MRC 与 scrcpy。
 
 **握手细节：**
 
@@ -203,8 +206,8 @@ node standalone/server.js
 侧栏「显示」下拉除 scrcpy 的各 Display 外，还有 **MRC · Rgb / MRC · Gray** 两项（选项带分辨率 `MRC · Rgb · 1920×1200`），用于把画面切到设备端 MRC（Rokid MRC Server）的投屏输出：
 
 - 起流：插件向设备发 `adb shell am broadcast -a com.rokid.mrc.server.CAST_CONTROL --ez start true --es strategy ost-rgb|ost-gray`（不依赖 App 内按钮，也不依赖 producer app）；`/remote/mrc/start` 幂等（设备已在同策略推流时复用，不再广播重启）并按 serial 串行化；不停止同设备 scrcpy 会话（MRC 与 scrcpy 互不排斥，同一设备可同时开启）。
-- 独立服务（v1.5.3+）：本机 MRC 取流改为独立服务进程 `standalone/mrc-service.js`（核心 `src/mrc/service.js`）持有唯一 `MrcHub` + WebRTC 上游，每个设备只建一路 viewer；DSH / OpenCode / standalone 面板的 `/remote/mrc/stream` 经宿主透明代理到该服务（携带 `app / participant / clientId`），跨宿主共享同一路 H.264，不再互相 takeover。服务监听后写 `<配置目录>/mrc-service.json`（默认端口 45739），宿主首次需要流时按需 detached 拉起并做健康检查；服务不可用时 fail-open 回退进程内 `MrcHub`（`ROKID_REMOTE_MRC_SERVICE=0` 强制旧单进程模式）。最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`），隐藏窗口立即释放（WS 关闭 reason `hidden`）。
-- 抢占式租约与激活仲裁：按设备 serial 在 `<配置目录>/mrc-leases/` 维护抢占式租约（scrcpy 使用独立的 `<配置目录>/scrcpy-leases/`，两者互不影响，可同设备并行）（`owner / app / pid / clientId / TTL`，owner 心跳续租）。可见且聚焦的页面立即覆盖租约抢流；可见窗口失焦**不断开、不主动让出**，租约保留；只有另一个 focused 页面（同窗口多面板按最近交互 `interactAt`，跨宿主由 `ROKID_REMOTE_APP` 标识应用）请求流时才抢占，旧 active 变 `standby` 但保持 WS（补发 config + 关键帧/PLI，不重建上游）；隐藏/断开释放租约并由下一可见页面立即接手；外部租约占着设备流时本地 Hub 停上游、全部本地窗口 standby，租约释放/过期后自动接手。
+- 独立服务（v1.5.3+）：本机 MRC 取流改为独立服务进程 `standalone/mrc-service.js`（核心 `src/mrc/service.js`）持有唯一 `MrcHub` + WebRTC 上游，每个设备只建一路 viewer；DSH / OpenCode / standalone 面板的 `/remote/mrc/stream` 经宿主透明代理到该服务（携带 `app / participant / clientId`），跨宿主共享同一路 H.264，不再互相 takeover。服务监听后写 `<配置目录>/mrc-service.json`（默认端口 45739），宿主首次需要流时按需 detached 拉起并做健康检查；服务不可用时 fail-open 回退进程内 `MrcHub`（`ROKID_REMOTE_MRC_SERVICE=0` 强制旧单进程模式）。最后一窗离开 90s 宽限（`ROKID_REMOTE_MRC_GRACE_MS`）；隐藏窗口（WS 关闭 reason `hidden`）进入后台宽限默认 5 分钟（`ROKID_REMOTE_MRC_BG_GRACE_MS`，0 = 立即释放），期间立即释放租约、被 focused 抢占即让出，到期且无可见客户端才释放上游。
+- 抢占式租约与激活仲裁：按设备 serial 在 `<配置目录>/mrc-leases/` 维护抢占式租约（scrcpy 使用独立的 `<配置目录>/scrcpy-leases/`，两者互不影响，可同设备并行）（`owner / app / pid / clientId / TTL`，owner 心跳续租）。可见且聚焦的页面立即覆盖租约抢流；可见窗口失焦**不断开、不主动让出**，租约保留；只有另一个 focused 页面（同窗口多面板按最近交互 `interactAt`，跨宿主由 `ROKID_REMOTE_APP` 标识应用）请求流时才抢占，旧 active 变 `standby` 但保持 WS（补发 config + 关键帧/PLI，不重建上游）；隐藏/断开立即释放租约并由下一可见页面立即接手（上游进入 5 分钟后台宽限，期间重新订阅直接复用）；外部租约占着设备流时本地 Hub 停上游、全部本地窗口 standby，租约释放/过期后自动接手。
 - 稳定性：上游 start/stop 竞态有中止守卫（不留僵尸 viewer）；上游断线立即重试一次，之后 0.8s 起指数退避（封顶 15s）；客户端 WS 断线固定 300ms 重连（仅可见窗口）；建连成功即发 PLI 要 IDR，观看中每 5s PLI 保活（`ROKID_REMOTE_MRC_PLI_KEEPALIVE_MS=0` 关闭）；解码队列超 8 帧先丢 delta 并请求新 IDR。
 - 停流：点「停止投屏」或切回 scrcpy 时发 `--ez start false`，同时拆掉本地 hub 上游并落「用户停止」闩锁——窗口轮询 / 回前台 / 多窗口自动起流都不会再把流拉起（`/remote/mrc` 的 `userStopped` 可见），只有点「开始投屏」（`manual:true`）恢复；`/remote/mrc` 里可看到 `state/width/height/strategy`。启动/关闭过程中按钮显示「启动中…/关闭中…」且不可交互，状态条以设备真实状态为准（`空闲` 即停止完成）。
 - 多窗口策略：以设备端 `/status` 的 `effectiveStrategyId`（`ost-rgb`/`ost-gray`）为唯一权威；轮询发现真实策略与自己的选择不一致就切换并提示「已同步」。

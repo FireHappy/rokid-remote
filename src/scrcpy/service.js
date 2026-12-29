@@ -12,7 +12,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { configPath, deviceStreamKey } from '../device.js'
 import { upgradeToWebSocket } from '../ws.js'
-import { DEFAULT_LEASE_TTL_MS, MrcLease } from '../mrc/lease.js'
+import { DEFAULT_LEASE_TTL_MS, DeviceLease } from '../lease.js'
 import { readRegistryFile, removeRegistryFile, writeRegistryFile } from '../mrc/service.js'
 import { ScrcpyHub } from './hub.js'
 
@@ -137,10 +137,12 @@ export async function createScrcpyService(options = {}) {
   const scrcpyTtl =
     Number(options.leaseTtlMs ?? process.env.ROKID_REMOTE_SCRCPY_LEASE_TTL_MS) > 0
       ? Number(options.leaseTtlMs ?? process.env.ROKID_REMOTE_SCRCPY_LEASE_TTL_MS)
-      : DEFAULT_LEASE_TTL_MS
+      : Number(process.env.ROKID_REMOTE_LEASE_TTL_MS) > 0
+        ? Number(process.env.ROKID_REMOTE_LEASE_TTL_MS)
+        : DEFAULT_LEASE_TTL_MS
   const lease =
     options.lease ??
-    new MrcLease({
+    new DeviceLease({
       dir: options.leaseDir || path.join(runtimeDir, 'scrcpy-leases'),
       ttlMs: scrcpyTtl,
       now: options.now,
@@ -167,6 +169,7 @@ export async function createScrcpyService(options = {}) {
     participant,
     leaseCheckMs: options.leaseCheckMs,
     idleStopMs: options.idleStopMs,
+    bgGraceMs: options.bgGraceMs,
     activeArbitration: options.activeArbitration,
   })
 

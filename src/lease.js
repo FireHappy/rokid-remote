@@ -1,6 +1,6 @@
-// Rokid Remote —— MRC 抢占式租约（按设备 serial 落盘）
+// Rokid Remote —— 抢占式设备租约（scrcpy + MRC 共用；按资源 key 落盘）
 //
-// 语义：同一台设备的 MRC 上游只归一个 owner（宿主进程 + 面板窗口）所有。
+// 语义：同一台设备（同一资源 key）的投屏上游只归一个 owner（宿主进程 + 面板窗口）所有。
 // - 可见且聚焦的页面请求/上报焦点 → 直接覆盖租约抢占（claim）。
 // - 失焦/后台但未隐藏 → 保留租约，不主动让出。
 // - 隐藏/断开/owner 失效 → 释放（release）或等待 TTL 过期。
@@ -32,11 +32,16 @@ function sleepSync(ms) {
   }
 }
 
-export class MrcLease {
+export class DeviceLease {
   constructor(opts = {}) {
-    if (!opts.dir && !opts.fileFor) throw new Error('MrcLease 需要 dir')
+    if (!opts.dir && !opts.fileFor) throw new Error('DeviceLease 需要 dir')
     this.dir = opts.dir || ''
-    const rawTtl = Number(opts.ttlMs ?? process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS ?? DEFAULT_LEASE_TTL_MS)
+    const rawTtl = Number(
+      opts.ttlMs ??
+        process.env.ROKID_REMOTE_LEASE_TTL_MS ??
+        process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS ??
+        DEFAULT_LEASE_TTL_MS,
+    )
     this.ttlMs = Number.isFinite(rawTtl) ? Math.max(50, rawTtl) : DEFAULT_LEASE_TTL_MS
     this.now = opts.now ?? (() => Date.now())
     this.fileFor = opts.fileFor ?? ((serial) => path.join(this.dir, safeName(serial) + '.json'))
@@ -108,7 +113,7 @@ export class MrcLease {
       }
       sleepSync(5)
     }
-    if (!locked) throw new Error('mrc-lease-lock-timeout')
+    if (!locked) throw new Error('device-lease-lock-timeout')
     try {
       return fn()
     } finally {
@@ -150,7 +155,7 @@ export class MrcLease {
 
   /** 抢占/覆盖租约：返回新租约 */
   claim(serial, owner) {
-    if (!owner || !owner.id) throw new Error('MrcLease.claim 需要 owner.id')
+    if (!owner || !owner.id) throw new Error('DeviceLease.claim 需要 owner.id')
     return this._withLock(serial, () => {
       const raw = this._readRaw(serial)
       const existing = raw && Number(raw.expiresAt) > this.now() ? raw : null

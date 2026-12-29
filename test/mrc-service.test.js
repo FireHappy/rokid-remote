@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createMrcService, checkMrcServiceHealth, readRegistryFile, mrcRegistryPath } from '../src/mrc/service.js'
 import { discoverMrcService, ensureMrcService } from '../src/mrc/service-client.js'
-import { MrcLease } from '../src/mrc/lease.js'
+import { DeviceLease } from '../src/lease.js'
 import { startLocalHost } from '../lib/local-host.js'
 import { freePort } from '../src/scrcpy/session.js'
 
@@ -137,7 +137,7 @@ test('service: 双宿主客户端经独立服务共享上游，focused 抢占/�
   const serial = '192.0.2.10:5555'
   const streamKey = 'ip:192.0.2.10'
   const streamUrl = (q) => `${wsBase}/remote/mrc/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&${q}`
-  const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'mrc-leases') })
   let a = null
   let b = null
   try {
@@ -245,7 +245,7 @@ test('service: 同一设备用不同 serial 写法（同 IP 不同端口）共�
   const base = service.url.replace(/^http/, 'ws')
   const urlFor = (serial, q) =>
     `${base}/remote/mrc/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&${q}`
-  const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'mrc-leases') })
   const clients = []
   try {
     const a = connectWs(urlFor('192.0.2.30:5555', 'focused=1&interactAt=100&clientId=a&app=DSH&participant=DSH:1'))
@@ -297,7 +297,7 @@ test('service: HTTP refresh 请求 PLI，stop 广播 closed 并释放租约/上�
   const serial = '192.0.2.20:5555'
   const url = `${service.url.replace(/^http/, 'ws')}/remote/mrc/stream?serial=${encodeURIComponent(serial)}&visible=1&focused=1&clientId=z&app=DSH&participant=DSH:9&pid=9&token=${service.token}`
   const z = connectWs(url)
-  const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'mrc-leases') })
   try {
     await z.open
     await waitFor(() => upstreams.length === 1)
@@ -647,6 +647,7 @@ test('宿主代理: /remote/mrc/stream 转发到独立服务并透传 presence/h
       leaseCheckMs: 25,
       leaseTtlMs: 5000,
       graceMs: 80,
+      bgGraceMs: 80,
       resolveBase: () => 'http://192.0.2.1:18080',
       createUpstream: () => {
         const upstream = new FakeUpstream()
@@ -686,11 +687,11 @@ test('宿主代理: /remote/mrc/stream 转发到独立服务并透传 presence/h
     await waitFor(() => panel.frames.length === 1)
     assert.ok(panel.texts.some((m) => m && m.type === 'config' && m.codec === 'avc1.64001F'))
 
-    // 隐藏关闭 → 代理透传 reason=hidden → 服务释放租约
+    // 隐藏关闭 → 代理透传 reason=hidden → 立即释放租约；上游进后台宽限（bgGraceMs=80）到期才释放
     panel.close(1000, 'hidden')
-    await waitFor(() => service.state().entries.length === 0)
+    await waitFor(() => service.state().entries.length === 0, 5000, '后台宽限到期后条目清空')
     assert.equal(upstreams[0].stopped, true)
-    const lease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+    const lease = new DeviceLease({ dir: path.join(runtimeDir, 'mrc-leases') })
     assert.equal(lease.read('ip:127.0.0.1'), null)
   } finally {
     try {

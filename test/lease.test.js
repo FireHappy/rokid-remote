@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { MrcLease } from '../src/mrc/lease.js'
+import { DeviceLease } from '../src/lease.js'
 
 function tempLease(opts = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-mrc-lease-'))
   let now = 1_000_000
-  const lease = new MrcLease({ dir, ttlMs: 1000, now: () => now, ...opts })
+  const lease = new DeviceLease({ dir, ttlMs: 1000, now: () => now, ...opts })
   return {
     dir,
     lease,
@@ -88,7 +88,7 @@ test('lease: serial 含特殊字符映射为安全文件名，不同 serial 不�
 test('lease: 陈旧锁自动清理；活跃锁等待超时抛错且不会无锁执行', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-mrc-lease-lock-'))
   try {
-    const lease = new MrcLease({ dir, ttlMs: 1000, lockWaitMs: 30, lockStaleMs: 500 })
+    const lease = new DeviceLease({ dir, ttlMs: 1000, lockWaitMs: 30, lockStaleMs: 500 })
     const serial = 'serial-lock'
     const lockFile = lease.fileFor(serial) + '.lock'
 
@@ -99,11 +99,33 @@ test('lease: 陈旧锁自动清理；活跃锁等待超时抛错且不会无锁�
 
     // 活跃锁：等待超时抛错，不执行 claim；解锁后恢复正常
     writeFileSync(lockFile, JSON.stringify({ token: 'live', pid: process.pid, at: Date.now() }))
-    assert.throws(() => lease.claim(serial, { id: 'B:2:y', app: 'B', pid: 2 }), /mrc-lease-lock-timeout/)
+    assert.throws(() => lease.claim(serial, { id: 'B:2:y', app: 'B', pid: 2 }), /device-lease-lock-timeout/)
     assert.equal(lease.read(serial).owner.id, 'A:1:x', '超时后租约未被篡改')
     unlinkSync(lockFile)
     assert.equal(lease.claim(serial, { id: 'B:2:y', app: 'B', pid: 2 }).owner.id, 'B:2:y')
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('lease: TTL env 通用名 ROKID_REMOTE_LEASE_TTL_MS 生效，旧 MRC 名兼容，显式 ttlMs 优先', () => {
+  const prevGeneric = process.env.ROKID_REMOTE_LEASE_TTL_MS
+  const prevOld = process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-lease-env-'))
+  try {
+    delete process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+    process.env.ROKID_REMOTE_LEASE_TTL_MS = '4321'
+    assert.equal(new DeviceLease({ dir }).ttlMs, 4321, '通用 env 生效')
+    assert.equal(new DeviceLease({ dir, ttlMs: 999 }).ttlMs, 999, '显式 ttlMs 优先')
+
+    delete process.env.ROKID_REMOTE_LEASE_TTL_MS
+    process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS = '2468'
+    assert.equal(new DeviceLease({ dir }).ttlMs, 2468, '旧 MRC env 仍兼容')
+  } finally {
+    if (prevGeneric === undefined) delete process.env.ROKID_REMOTE_LEASE_TTL_MS
+    else process.env.ROKID_REMOTE_LEASE_TTL_MS = prevGeneric
+    if (prevOld === undefined) delete process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS
+    else process.env.ROKID_REMOTE_MRC_LEASE_TTL_MS = prevOld
     rmSync(dir, { recursive: true, force: true })
   }
 })

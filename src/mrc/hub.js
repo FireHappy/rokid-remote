@@ -3,16 +3,23 @@
 // 设备侧 mrc-server 只允许一个 WebRTC viewer（maxViewers=1，页载/手动会 takeover），
 // 所以由宿主用 src/mrc/upstream.js 接一路 H.264（WebRTC），再以 Annex-B AU 分发给
 // 本地所有面板窗口；窗口切换有 90s 宽限期，避免切源/重连时反复 takeover 黑屏。
+// 窗口隐藏（后台）不再立即释放：保留上游 bgGraceMs（默认 5 分钟，可配），期间 focused
+// 窗口/宿主通过租约抢占即让出，超时且无客户端才真正释放。
 
 import { randomUUID } from 'node:crypto'
 import { MrcUpstream } from './upstream.js'
 
 const DEFAULT_GRACE_MS = 90_000
+const DEFAULT_BG_GRACE_MS = 300_000
 /** 一体式扇出：serial → 上游 + 最后 config/keyframe + 客户端集合 */
 export class MrcHub {
   constructor(opts = {}) {
     this.log = opts.log ?? (() => {})
     this.graceMs = Number(opts.graceMs ?? process.env.ROKID_REMOTE_MRC_GRACE_MS ?? DEFAULT_GRACE_MS)
+    // 窗口隐藏（后台）宽限：隐藏后不再立即释放上游，保留 bgGraceMs 后无客户端才释放；
+    // 期间 focused 窗口/宿主仍按租约抢占。0 = 旧行为（隐藏立即释放）。
+    this.bgGraceMs = Number(opts.bgGraceMs ?? process.env.ROKID_REMOTE_MRC_BG_GRACE_MS ?? DEFAULT_BG_GRACE_MS)
+    if (!Number.isFinite(this.bgGraceMs) || this.bgGraceMs < 0) this.bgGraceMs = DEFAULT_BG_GRACE_MS
     this.retryMs = Number(opts.retryMs ?? 800)
     this.retryMaxMs = Number(opts.retryMaxMs ?? 15_000)
     // 周期性 PLI 兜底：设备→宿主的 WebRTC 丢包/降级时，H.264 会一直花屏到下一个自然 IDR；
@@ -24,7 +31,7 @@ export class MrcHub {
     this.onConnected = opts.onConnected ?? (() => {})
     // 上游启动失败回调（服务用于识别 EHOSTUNREACH 是否为本地网络权限失效并触发 failover）
     this.onStartError = opts.onStartError ?? (() => {})
-    // 可选跨宿主抢占式租约（src/mrc/lease.js）：focused 覆盖抢流、失焦保留、隐藏/断开让出
+    // 可选跨宿主抢占式租约（src/lease.js）：focused 覆盖抢流、失焦保留、隐藏/断开让出
     this.lease = opts.lease ?? null
     this.participant = opts.participant ?? { id: `mrc:${process.pid}`, app: 'local', pid: process.pid }
     this.leaseCheckMs = Math.max(20, Number(opts.leaseCheckMs ?? 500))
@@ -100,12 +107,13 @@ export class MrcHub {
     }
     this._selectActive(entry)
     this._ensureStarted(entry)
-    // 所有客户端都不可见（例如 visible=false 后 WS 尚未断开/关闭帧丢失）：立即释放上游，不等宽限期
+    // 所有客户端都不可见（例如 visible=false 后 WS 尚未断开/关闭帧丢失）：进入后台宽限，
+    // 保留上游 bgGraceMs（期间 focused 窗口/宿主抢占即让出；0 = 立即释放）。
     const anyVisible = [...entry.clients].some(
       (client) => client.readyState === 1 && (!client.presence || client.presence.visible !== false),
     )
     if (!anyVisible && entry.clients.size > 0 && !this.disposed) {
-      this._release(entry, 'hidden').catch(() => {})
+      this._scheduleRelease(entry, this.bgGraceMs)
     }
     return true
   }
@@ -439,10 +447,11 @@ export class MrcHub {
     if (entry.clients.size === 0 && !this.disposed) {
       // 宽限期若仍保留上游，保留租约定时器监测外部抢占；无上游才清掉
       if (!(this.lease && entry.upstream)) this._clearLeaseTimer(entry)
-      // 窗口隐藏 = 用户不要后台连接：立即释放设备侧 viewer，不等宽限期（无 close 帧时按 presence.visible=false 兜底）。
-      // 失焦/切源仍走 90s 宽限，保证切窗口秒接。
+      // 窗口隐藏 = 进后台：不再立即释放上游，保留 bgGraceMs（默认 5 分钟）以便快速切回，
+      // 期间 focused 窗口/宿主抢占租约即让出（隐藏时已释放租约）；0 = 旧行为立即释放。
+      // 失焦/切源仍走 90s 宽限期，保证切窗口秒接。
       const hidden = reason === 'hidden' || Boolean(conn.presence && conn.presence.visible === false)
-      if (hidden) this._release(entry)
+      if (hidden) this._scheduleRelease(entry, this.bgGraceMs)
       else this._scheduleRelease(entry)
     }
   }
@@ -631,15 +640,25 @@ export class MrcHub {
     entry.retryTimer.unref?.()
   }
 
-  _scheduleRelease(entry) {
+  _scheduleRelease(entry, delayMs = this.graceMs) {
     this._clearTimer(entry)
-    this.log(`[mrc-hub] grace serial=${entry.serial} ${this.graceMs}ms`)
+    const delay = Number.isFinite(Number(delayMs)) && Number(delayMs) >= 0 ? Number(delayMs) : this.graceMs
+    if (delay <= 0) {
+      this._release(entry).catch(() => {})
+      return
+    }
+    this.log(`[mrc-hub] grace serial=${entry.serial} ${delay}ms`)
     entry.releaseTimer = setTimeout(() => {
       entry.releaseTimer = null
       if (this.disposed || this.entries.get(entry.serial) !== entry) return
-      if (entry.clients.size) return
+      // 宽限到期：仍有可见/新订阅客户端则不动（订阅时也已清定时器）；只剩隐藏客户端（后台宽限）
+      // 或没有客户端 → 才真正释放。
+      const anyVisible = [...entry.clients].some(
+        (client) => client.readyState === 1 && (!client.presence || client.presence.visible !== false),
+      )
+      if (anyVisible) return
       this._release(entry)
-    }, this.graceMs)
+    }, delay)
     entry.releaseTimer.unref?.()
   }
 
