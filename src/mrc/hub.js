@@ -90,20 +90,9 @@ export class MrcHub {
     if (presence && Number.isFinite(Number(presence.interactAt))) p.interactAt = Number(presence.interactAt)
     if (p.order === undefined) p.order = ++entry.nextOrder
     conn.presence = p
-    if (this.lease) {
-      if (p.visible === false) {
-        try {
-          const lease = this.lease.read(entry.serial)
-          if (lease && lease.owner && lease.owner.id === conn.ownerId) {
-            this.lease.release(entry.serial, conn.ownerId)
-          }
-        } catch {
-          /* 租约 IO 失败不阻塞流 */
-        }
-      } else if (p.focused === true) {
-        // 获得焦点/最近交互 → 直接抢占租约
-        this._maybePreemptLease(entry, conn)
-      }
+    if (this.lease && p.focused === true) {
+      // 获得焦点/最近交互 → 直接抢占租约（隐藏时的交接由 _selectActive 按可见客户端处理）
+      this._maybePreemptLease(entry, conn)
     }
     this._selectActive(entry)
     this._ensureStarted(entry)
@@ -154,7 +143,12 @@ export class MrcHub {
 
   _pickActive(entry) {
     const candidates = this._visibleClients(entry)
-    if (!candidates.length) return null
+    if (!candidates.length) {
+      // 全部窗口隐藏（后台宽限期内）：保留当前 active 连接继续收帧，切回页签即续帧，不重建解码器
+      const cur = entry.activeConn
+      if (cur && entry.clients.has(cur) && cur.readyState === 1) return cur
+      return null
+    }
     candidates.sort((a, b) => this._comparePresence(a, b))
     return candidates[0]
   }
@@ -250,9 +244,19 @@ export class MrcHub {
           if (!entry.upstream && !entry.starting) this._ensureStarted(entry)
         }
       } else if (known) {
-        // owner 连接还在但不可见：释放/交接
-        this._selectActive(entry)
-        this._ensureStarted(entry)
+        if (known === conn && known.readyState === 1 && !this._visibleClients(entry).length) {
+          // 全部窗口隐藏（后台宽限）：owner 仍是本地 active - 续租并保持 active，不降 standby
+          try {
+            if (!this.lease.renew(entry.serial, lease.owner.id)) this._selectActive(entry)
+          } catch {
+            /* ignore */
+          }
+          if (!entry.upstream && !entry.starting) this._ensureStarted(entry)
+        } else {
+          // owner 连接还在但不可见：释放/交接
+          this._selectActive(entry)
+          this._ensureStarted(entry)
+        }
       } else if (conn || entry.upstream) {
         // 外部宿主通过租约抢走：让出上游，保持窗口连接 standby
         this._selectActive(entry)
@@ -322,6 +326,17 @@ export class MrcHub {
       lease = this.lease.read(entry.serial)
     } catch {
       lease = null
+    }
+    // 全部窗口隐藏（后台宽限 5 分钟）：保留当前 active 连接与租约，切回页签不重建解码器；
+    // 一旦租约被外部宿主抢走（owner 非本地）仍走下面逻辑让出（standby + suspendForLease）。
+    if (!visible.length) {
+      const keeper = entry.activeConn
+      const ownerId = lease && lease.owner && lease.owner.id
+      const ownerLocal = !ownerId || [...entry.clients].some((c) => c && c.ownerId === ownerId)
+      if (keeper && entry.clients.has(keeper) && keeper.readyState === 1 && ownerLocal) {
+        if (ownerId !== keeper.ownerId) this._claimLease(entry, keeper)
+        return
+      }
     }
     let next = null
     if (lease && lease.owner && lease.owner.id) {

@@ -251,12 +251,18 @@ test('scrcpy service: 双宿主 active/standby 抢占、失焦保留、隐藏交
     assert.equal(sessions.length, 1)
     assert.equal(sessions[0].running, true)
 
-    // 全部隐藏 → 立即释放租约；进入后台宽限（测试 bgGraceMs=80），宽限内会话保持
+    // 全部隐藏 → 租约与 active 一并保留（后台宽限，测试 bgGraceMs=80），不再降级 standby
+    const bStandbyBefore = b.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length
     b.send({ type: 'presence', visible: false })
-    await waitFor(() => lease.read(streamKey) === null)
     await sleep(30)
-    assert.equal(sessions[0].running, true, '后台宽限内保留会话（不占租约）')
+    assert.equal(lease.read(streamKey)?.owner.id, 'OpenCode:222:b', '后台宽限内保留租约')
+    assert.equal(sessions[0].running, true, '后台宽限内保留会话')
     assert.equal(service.state().entries.length, 1)
+    assert.equal(
+      b.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length,
+      bStandbyBefore,
+      '全部隐藏不再下发 standby（客户端不拆画布/不重建解码器）',
+    )
 
     // 后台宽限到期且无可见客户端 → 停会话；隐藏 WS 仍连着 → 保留 entry（重新可见可恢复）
     await waitFor(() => !sessions[0].running, 3000, '后台宽限到期后停会话')
@@ -815,6 +821,113 @@ test('scrcpy active: 隐藏客户端驱逐 active / 空闲宽限期接入隐藏�
     } catch {}
     try {
       c?.ws.close()
+    } catch {}
+    await service.close()
+    rmSync(runtimeDir, { recursive: true, force: true })
+  }
+})
+
+test('scrcpy active: 后台宽限到期后同一隐藏 WS 复活 → 租约心跳重新武装（续租 + 外部 claim 立即让出）', async () => {
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-scrcpy-bg-lease-'))
+  const sessions = []
+  const service = await createScrcpyService({
+    port: 0,
+    runtimeDir,
+    log: () => {},
+    leaseCheckMs: 25,
+    leaseTtlMs: 250,
+    idleStopMs: 5000,
+    bgGraceMs: 60,
+    resolveDisplayId: () => 0,
+    createSession: (options) => {
+      const session = new FakeSession(options)
+      sessions.push(session)
+      return session
+    },
+  })
+  await service.listen()
+  const wsBase = service.url.replace(/^http/, 'ws')
+  const serial = '192.0.2.77:5555'
+  const streamKey = 'ip:192.0.2.77'
+  const url = `${wsBase}/remote/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&focused=1&interactAt=100&since=100&clientId=a&app=DSH&participant=DSH:1&pid=1`
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+  let a = null
+  try {
+    a = connectWs(url)
+    await a.open
+    await waitFor(() => sessions.length === 1 && sessions[0].running)
+    await waitFor(() => lease.read(streamKey)?.owner.id === 'DSH:1:a')
+    // 隐藏 → 后台宽限到期停会话（隐藏 WS 与租约保留、entry 保留）
+    a.send({ type: 'presence', visible: false })
+    await waitFor(() => !sessions[0].running, 3000, '后台宽限到期停会话')
+    assert.equal(service.state().entries.length, 1, '隐藏 WS 仍连着 → entry 保留')
+    assert.equal(lease.read(streamKey)?.owner.id, 'DSH:1:a', '后台宽限到期租约仍保留')
+    // 同 WS 复活（不发新连接）→ 重新起会话，租约心跳必须重新武装（复核 F1）
+    const standbyBefore = a.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length
+    a.send({ type: 'presence', visible: true, focused: true, interactAt: 200 })
+    await waitFor(() => sessions.length === 2 && sessions[1].running, 3000, '同 WS 复活应重新起会话')
+    await sleep(600) // > 2×leaseTtlMs：心跳仍在续租，租约不应过期
+    assert.equal(lease.read(streamKey)?.owner.id, 'DSH:1:a', '复活后租约心跳应重新武装（续租有效）')
+    // 外部宿主 claim → 必须立即让出：停会话 + 下发 standby，不能继续用过期前的旧租约喂帧
+    lease.claim(streamKey, { id: 'OpenCode:9:b', app: 'OpenCode', pid: 9, clientId: 'b' })
+    await waitFor(() => !sessions[1].running, 3000, '外部 claim 后应立即停会话让出')
+    await waitFor(() => a.texts.some((m) => m && m.type === 'state' && m.state === 'standby'), 2000, '外部 claim 后应下发 standby')
+    assert.equal(lease.read(streamKey)?.owner.id, 'OpenCode:9:b')
+    assert.ok(a.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length > standbyBefore)
+  } finally {
+    try {
+      a?.ws?.close()
+    } catch {}
+    await service.close()
+    rmSync(runtimeDir, { recursive: true, force: true })
+  }
+})
+
+test('scrcpy active: 全部窗口隐藏保留租约期间外部 claim → 立即停会话并下发 standby', async () => {
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-scrcpy-hidden-claim-'))
+  const sessions = []
+  const service = await createScrcpyService({
+    port: 0,
+    runtimeDir,
+    log: () => {},
+    leaseCheckMs: 25,
+    leaseTtlMs: 5000,
+    idleStopMs: 5000,
+    bgGraceMs: 4000,
+    resolveDisplayId: () => 0,
+    createSession: (options) => {
+      const session = new FakeSession(options)
+      sessions.push(session)
+      return session
+    },
+  })
+  await service.listen()
+  const wsBase = service.url.replace(/^http/, 'ws')
+  const serial = '192.0.2.79:5555'
+  const streamKey = 'ip:192.0.2.79'
+  const url = `${wsBase}/remote/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&focused=1&interactAt=100&since=100&clientId=a&app=DSH&participant=DSH:1&pid=1`
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+  let a = null
+  try {
+    a = connectWs(url)
+    await a.open
+    await waitFor(() => sessions.length === 1 && sessions[0].running)
+    await waitFor(() => lease.read(streamKey)?.owner.id === 'DSH:1:a')
+    const standbyBefore = a.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length
+    // 全部窗口隐藏 → 后台宽限内保留会话 + 租约 + active
+    a.send({ type: 'presence', visible: false })
+    await sleep(30)
+    assert.equal(sessions[0].running, true, '后台宽限内保留会话')
+    assert.equal(lease.read(streamKey)?.owner.id, 'DSH:1:a', '后台宽限内保留租约')
+    // 外部宿主 claim → 立即停会话让出 + 下发 standby
+    lease.claim(streamKey, { id: 'OpenCode:9:b', app: 'OpenCode', pid: 9, clientId: 'b' })
+    await waitFor(() => !sessions[0].running, 3000, '外部 claim 后应立即停会话让出')
+    await waitFor(() => a.texts.some((m) => m && m.type === 'state' && m.state === 'standby'), 2000, '外部 claim 后应下发 standby')
+    assert.ok(a.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length > standbyBefore)
+    assert.equal(lease.read(streamKey)?.owner.id, 'OpenCode:9:b')
+  } finally {
+    try {
+      a?.ws?.close()
     } catch {}
     await service.close()
     rmSync(runtimeDir, { recursive: true, force: true })
