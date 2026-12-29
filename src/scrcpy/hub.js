@@ -6,12 +6,15 @@
 //
 // active/standby 模式（传入 lease 或 activeArbitration=true）：
 //   同 MRC 一样按 presence（visible/focused/since/interactAt）选唯一 active 并写抢占式租约；
-//   只有 active 收帧，其它客户端保持 WS 等 state:standby；失焦保留、隐藏/断开释放。
+//   只有 active 收帧，其它客户端保持 WS 等 state:standby；失焦保留、隐藏进入后台宽限
+//   （保留会话 bgGraceMs 默认 5 分钟，期间被 focused 抢占即让出），其余断开按 idleStopMs 收尾。
 
 import { randomUUID } from 'node:crypto'
 import { ScrcpySession } from './session.js'
 
 const IDLE_STOP_MS = 20_000
+// 窗口隐藏（后台）宽限：保留会话 bgGraceMs 后再无客户端才停（期间 focused 抢占即让出）
+const BG_GRACE_MS = 300_000
 // Display id 会动态变化（HDMI 眼镜屏插拔、应用场景切换）：定期重新解析，
 // 目标屏变了就重开会话，免得多看几秒旧屏/黑屏。
 const RECONCILE_MS = 3_000
@@ -26,6 +29,10 @@ export class ScrcpyHub {
     this.reconcileTimer = null
     this.reconcileMs = Number(options.reconcileMs) || RECONCILE_MS
     this.idleStopMs = Number(options.idleStopMs) > 0 ? Number(options.idleStopMs) : IDLE_STOP_MS
+    // 窗口隐藏（后台）宽限：0 = 旧行为（隐藏立即停会话）
+    const rawBgGrace = options.bgGraceMs ?? process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS
+    this.bgGraceMs =
+      Number.isFinite(Number(rawBgGrace)) && Number(rawBgGrace) >= 0 ? Number(rawBgGrace) : BG_GRACE_MS
     // 同一设备最多 N 个客户端（页签）：多余的老连接会被踢掉，避免 N 份解码把 host/设备拖慢
     // 默认不限（0）：多窗口各自解码，收益是永不互踢；需要限流时显式传 maxClients 或 ROKID_REMOTE_MAX_CLIENTS
     this.maxClients = options.maxClients === 0 ? 0 : Number(options.maxClients) || 0
@@ -34,7 +41,7 @@ export class ScrcpyHub {
     // 兼容/测试可注入会话实现
     this.createSession = typeof options.createSession === 'function' ? options.createSession : null
     this.cleanupStale = options.cleanupStale === true
-    // 跨宿主抢占式租约（src/mrc/lease.js 复用同一实现，按设备落盘）
+    // 跨宿主抢占式租约（src/lease.js 复用同一实现，按设备落盘）
     this.lease = options.lease ?? null
     this.participant = options.participant ?? { id: `scrcpy:${process.pid}`, app: 'local', pid: process.pid }
     this.leaseCheckMs = Math.max(20, Number(options.leaseCheckMs ?? 500))
@@ -594,6 +601,37 @@ export class ScrcpyHub {
     this._stopEntrySession(entry, session, { silent: true })
   }
 
+  /**
+   * 后台宽限：窗口隐藏（或全部客户端不可见）后保留会话 bgGraceMs，期间被 focused 抢占由
+   * _leaseTick/_suspendForLease 立即让出；倒计时到期且仍无客户端才停会话并删 entry。
+   * 复用 idleTimer 字段：addClient/stop/removeClient 本就会清它。
+   */
+  _scheduleBackgroundRelease(entry) {
+    if (this.disposed) return
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    if (!(this.bgGraceMs > 0)) {
+      this._clearLeaseTimer(entry)
+      this._releaseActiveSession(entry).catch(() => {})
+      if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+      return
+    }
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null
+      if (this.disposed) return
+      const anyVisible = [...entry.clients].some(
+        (client) => this._isOpen(client) && (!client.presence || client.presence.visible !== false),
+      )
+      if (anyVisible) return
+      this._clearLeaseTimer(entry)
+      this._releaseActiveSession(entry).catch(() => {})
+      if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key)
+    }, this.bgGraceMs)
+    entry.idleTimer.unref && entry.idleTimer.unref()
+  }
+
   _sendConfigToConn(entry, conn, config) {
     if (!this._isOpen(conn)) return
     try {
@@ -848,7 +886,8 @@ export class ScrcpyHub {
     )
     if (!anyVisible && entry.clients.size > 0 && !this.disposed) {
       this._applyActive(entry, null)
-      this._suspendForLease(entry)
+      // 后台宽限：窗口隐藏不再立即停会话（bgGraceMs 到期无客户端才停；focused 抢占照常让出）
+      this._scheduleBackgroundRelease(entry)
     }
     return true
   }
@@ -916,8 +955,8 @@ export class ScrcpyHub {
         if (!(this.lease && entry.session)) this._clearLeaseTimer(entry)
         if (reason === 'hidden') {
           this._clearLeaseTimer(entry)
-          this._releaseActiveSession(entry).catch(() => {})
-          if (this.entries.get(key) === entry) this.entries.delete(key)
+          // 后台宽限：保留会话 bgGraceMs，期间新客户端回来直接复用；到期无客户端才停
+          this._scheduleBackgroundRelease(entry)
           return
         }
         if (entry.idleTimer) clearTimeout(entry.idleTimer)

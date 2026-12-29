@@ -505,3 +505,22 @@ exec "${process.execPath}" "${fakeAdbScript}" "$@"
     for (const key of Object.keys(env)) delete process.env[key]
   }
 })
+
+test('ScrcpyHub: 后台宽限默认 5 分钟，可用 bgGraceMs / env 覆盖（非法值回退默认）', () => {
+  const prev = process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS
+  try {
+    delete process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS
+    assert.equal(new ScrcpyHub({ log: () => {} }).bgGraceMs, 300_000)
+    assert.equal(new ScrcpyHub({ log: () => {}, bgGraceMs: 0 }).bgGraceMs, 0)
+    assert.equal(new ScrcpyHub({ log: () => {}, bgGraceMs: 1234 }).bgGraceMs, 1234)
+    process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS = '4321'
+    assert.equal(new ScrcpyHub({ log: () => {} }).bgGraceMs, 4321)
+    process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS = '-5'
+    assert.equal(new ScrcpyHub({ log: () => {} }).bgGraceMs, 300_000)
+    process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS = 'abc'
+    assert.equal(new ScrcpyHub({ log: () => {} }).bgGraceMs, 300_000)
+  } finally {
+    if (prev === undefined) delete process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS
+    else process.env.ROKID_REMOTE_SCRCPY_BG_GRACE_MS = prev
+  }
+})

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createScrcpyService, readScrcpyRegistryFile, writeRegistryFile } from '../src/scrcpy/service.js'
 import { createMrcService } from '../src/mrc/service.js'
 import { discoverScrcpyService, ensureScrcpyService, stopScrcpyService } from '../src/scrcpy/service-client.js'
-import { MrcLease } from '../src/mrc/lease.js'
+import { DeviceLease } from '../src/lease.js'
 import { apply } from '../lib/index.js'
 import { freePort } from '../src/scrcpy/session.js'
 
@@ -175,6 +175,7 @@ test('scrcpy service: 双宿主 active/standby 抢占、失焦保留、隐藏交
     leaseCheckMs: 25,
     leaseTtlMs: 5000,
     idleStopMs: 80,
+    bgGraceMs: 80,
     resolveDisplayId: () => 0,
     createSession: (options) => {
       const session = new FakeSession(options)
@@ -187,9 +188,10 @@ test('scrcpy service: 双宿主 active/standby 抢占、失焦保留、隐藏交
   const serial = '192.0.2.10:5555'
   const streamKey = 'ip:192.0.2.10'
   const streamUrl = (q) => `${wsBase}/remote/stream?serial=${encodeURIComponent(serial)}&visible=1&token=${service.token}&${q}`
-  const lease = new MrcLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
   let a = null
   let b = null
+  let c = null
   try {
     const reg = readScrcpyRegistryFile(path.join(runtimeDir, 'scrcpy-service.json'))
     assert.equal(reg.name, 'rokid-remote-scrcpy-service')
@@ -249,20 +251,26 @@ test('scrcpy service: 双宿主 active/standby 抢占、失焦保留、隐藏交
     assert.equal(sessions.length, 1)
     assert.equal(sessions[0].running, true)
 
-    // 全部隐藏 → 立即停会话（不占设备编码/带宽），客户端保持连接
+    // 全部隐藏 → 立即释放租约；进入后台宽限（测试 bgGraceMs=80），宽限内会话保持
     b.send({ type: 'presence', visible: false })
-    await waitFor(() => !sessions[0].running)
-    assert.equal(lease.read(streamKey), null)
-    b.send({ type: 'presence', visible: true, focused: true, interactAt: 400 })
-    await waitFor(() => sessions.length === 2, '恢复可见后重新起会话')
+    await waitFor(() => lease.read(streamKey) === null)
+    await sleep(30)
+    assert.equal(sessions[0].running, true, '后台宽限内保留会话（不占租约）')
+    assert.equal(service.state().entries.length, 1)
+
+    // 后台宽限到期且无可见客户端 → 停会话、删 entry
+    await waitFor(() => !sessions[0].running, 3000, '后台宽限到期后停会话')
+    await waitFor(() => service.state().entries.length === 0, 3000, '后台宽限到期后删 entry')
+
+    // 重新打开面板（新建 WS）→ 重新起会话
+    c = connectWs(streamUrl('focused=1&interactAt=400&since=400&clientId=c&app=DSH&participant=DSH:111&pid=111'))
+    await c.open
+    await waitFor(() => sessions.length === 2, '重新可见（新连接）后重新起会话')
     await waitFor(() => sessions[1].running)
 
-    // 激活窗口离开但另一个只剩隐藏窗口：释放租约并立即停会话，不再占设备编码
-    b.close(1000, 'released')
-    await waitFor(() => lease.read(streamKey) === null)
-    await waitFor(() => !sessions[1].running, 3000, '全不可见时停会话')
-    // 最后一个连接也断开 → 空闲超时后停会话并清 entry
-    a.close(1000, 'released')
+    // 最后一个连接断开 → 空闲超时后停会话并清 entry
+    c.close(1000, 'released')
+    await waitFor(() => !sessions[1].running, 3000, '空闲超时后停会话')
     await waitFor(() => service.state().entries.length === 0, 3000, '空闲后清 entry')
   } finally {
     try {
@@ -270,6 +278,9 @@ test('scrcpy service: 双宿主 active/standby 抢占、失焦保留、隐藏交
     } catch {}
     try {
       b?.ws?.close()
+    } catch {}
+    try {
+      c?.ws?.close()
     } catch {}
     await service.close()
     rmSync(runtimeDir, { recursive: true, force: true })
@@ -295,7 +306,7 @@ test('scrcpy service: token 鉴权 / refresh / touch / stop 控制端点', async
   const serial = '192.0.2.20:5555'
   const url = `${service.url.replace(/^http/, 'ws')}/remote/stream?serial=${encodeURIComponent(serial)}&visible=1&focused=1&clientId=z&app=DSH&participant=DSH:9&pid=9&token=${service.token}`
   const z = connectWs(url)
-  const lease = new MrcLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
   try {
     await z.open
     await waitFor(() => sessions.length === 1 && sessions[0].running)
@@ -671,8 +682,8 @@ test('同一设备可同时开启 MRC 与 scrcpy：服务/租约/停止互相独
     await waitFor(() => mrcUpstreams.length === 1 && mrcUpstreams[0].started)
     assert.equal((await fetch(scrcpyService.url + '/__rokid-scrcpy/state', { headers: { 'x-rokid-scrcpy-token': scrcpyService.token } }).then((r) => r.json())).entries.length, 1)
     assert.equal((await fetch(mrcService.url + '/__rokid-mrc/state', { headers: { 'x-rokid-mrc-token': mrcService.token } }).then((r) => r.json())).entries.length, 1)
-    const scrcpyLease = new MrcLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
-    const mrcLease = new MrcLease({ dir: path.join(runtimeDir, 'mrc-leases') })
+    const scrcpyLease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+    const mrcLease = new DeviceLease({ dir: path.join(runtimeDir, 'mrc-leases') })
     assert.ok(scrcpyLease.read(worldKey))
     assert.ok(mrcLease.read(worldKey))
 

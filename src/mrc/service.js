@@ -3,7 +3,7 @@
 // 背景：设备侧 mrc-server 只允许一个 WebRTC viewer（maxViewers=1）。DSH / OpenCode /
 // standalone 各宿主进程原先各自创建 MrcHub + 上游，同一台设备会被多个进程反复 takeover。
 // 本服务作为本机唯一 MRC gateway 进程持有 MrcHub（每个 serial 一路上游），各宿主面板的
-// `/remote/mrc/stream` 通过宿主代理接入；配合 src/mrc/lease.js 的抢占式租约，聚焦页面
+// `/remote/mrc/stream` 通过宿主代理接入；配合 src/lease.js 的抢占式租约，聚焦页面
 // 可直接抢走流，失焦页面无竞争时不断流。
 //
 // 发现：服务监听后把 { url, port, pid, startedAt } 原子写入
@@ -17,7 +17,7 @@ import { configPath, deviceStreamKey, parseSerial } from '../device.js'
 import { upgradeToWebSocket } from '../ws.js'
 import { MrcHub } from './hub.js'
 import { isLocalNetworkBlockedError, probeUrlWithCurl } from './local-network.js'
-import { MrcLease } from './lease.js'
+import { DeviceLease } from '../lease.js'
 
 export const MRC_SERVICE_NAME = 'rokid-remote-mrc-service'
 export const DEFAULT_MRC_SERVICE_PORT = 45739
@@ -172,7 +172,7 @@ export async function createMrcService(options = {}) {
   const authorized = (req, url) => tokenMatches(requestToken(req, url))
   const lease =
     options.lease ??
-    new MrcLease({
+    new DeviceLease({
       dir: options.leaseDir || path.join(runtimeDir, 'mrc-leases'),
       ttlMs: options.leaseTtlMs,
       now: options.now,
@@ -217,6 +217,7 @@ export async function createMrcService(options = {}) {
     participant,
     leaseCheckMs: options.leaseCheckMs,
     graceMs: options.graceMs,
+    bgGraceMs: options.bgGraceMs,
     retryMs: options.retryMs,
     retryMaxMs: options.retryMaxMs,
     keepaliveMs: options.keepaliveMs,

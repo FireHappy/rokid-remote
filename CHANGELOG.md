@@ -6,6 +6,7 @@
 ## [Unreleased]
 
 ### Changed
+- 后台宽限（MRC / scrcpy 统一）：窗口隐藏/所有客户端不可见后不再立即释放上游或停 scrcpy 会话，改为进入后台宽限默认 **5 分钟**（`bgGraceMs`，MRC env `ROKID_REMOTE_MRC_BG_GRACE_MS`、scrcpy env `ROKID_REMOTE_SCRCPY_BG_GRACE_MS`，0 = 立即释放/停，恢复旧行为）；宽限期内在后台仍**立即释放租约**（可被其它 focused 窗口/宿主抢占并让出，不双 viewer），重新可见/新订阅回来直接复用原上游/会话，不重建；到期且无可见客户端才真正释放/停会话并清 entry。租约类 `MrcLease` 更名为 `DeviceLease`，`src/mrc/lease.js` 迁至 `src/lease.js`（租约目录不变；TTL env 新增通用名 `ROKID_REMOTE_LEASE_TTL_MS`，旧 `ROKID_REMOTE_MRC_LEASE_TTL_MS` 仍兼容）。
 - 适配 DSH **0.4.0-rc.1**：`package.json` 增加 `engines.dsh: "^0.4.0-rc.1"`（只声明 0.4.x，不兼容 0.3，不依赖 version exemption）；`dsh.client.inject` 对应的 `@deepseek-ai/dsh-client-locale` / `@deepseek-ai/dsh-client-ui-slots` peerDependencies 升到 `^0.4.0-rc.1`；`react` peer 范围改为 `^18.2.0 || ^19.3.1`（DSH 0.4 宿主 React 19，独立 Web 版保留 React 18）；`@deepseek-ai/cordis` 的 `^4.0.5` 已覆盖宿主 4.3.0，无需放宽。
 - DSH 0.4 右侧栏 API 迁移：会话头 utilities 入口改为通过原生 `ctx.sidebarRight.openTab('rokid-remote')` 打开/聚焦当前会话页签，并用 `ctx.sidebarRightTabs.register()` 登记页签类型（`id`/`kind` 均为 `rokid-remote`，含引导入口卡片），移除 better-sidebar 适配与 `ctx.inject(['betterSidebar'])`；`exports.inject` 现为 `['slots', 'sidebarRight', 'sidebarRightTabs']`。正文/标题仍走 `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title` 槽，正文通过宿主注入的 `useTabInfo()` 读取 `tab.visible` 驱动会话头按钮选中态；左侧栏 `sidebar.panellist` + `main` 与 `/remote/*` 路由 API 不变。
 

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { MrcHub } from '../src/mrc/hub.js'
-import { MrcLease } from '../src/mrc/lease.js'
+import { DeviceLease } from '../src/lease.js'
 
 class FakeUpstream extends EventEmitter {
   constructor() {
@@ -53,6 +53,7 @@ function makeHub(overrides = {}) {
   const upstreams = []
   const hub = new MrcHub({
     graceMs: 40,
+    bgGraceMs: 40,
     retryMs: 30,
     resolveBase: () => 'http://192.0.2.1:18080',
     createUpstream: () => {
@@ -166,7 +167,7 @@ test('hub: 同窗口多面板（都 focused）按最近交互 interactAt 先后�
   await hub.dispose()
 })
 
-test('hub: active 隐藏后由其它可见 standby 立即接手，上游不重建；全部隐藏才立即释放', async () => {
+test('hub: active 隐藏后由其它可见 standby 立即接手，上游不重建；全部隐藏进后台宽限，到期才释放', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
   const b = makeConn()
@@ -188,7 +189,11 @@ test('hub: active 隐藏后由其它可见 standby 立即接手，上游不重�
 
   hub.unsubscribe('serial-1', b, 'hidden')
   await tick(20)
-  assert.equal(upstreams[0].stopped, true, '没有可见客户端时立即释放上游')
+  assert.equal(upstreams[0].stopped, false, '全部隐藏：后台宽限内保留上游（bgGraceMs=40）')
+  assert.equal(hub.entries.has('serial-1'), true)
+  await tick(80)
+  assert.equal(upstreams[0].stopped, true, '后台宽限到期且无客户端 → 释放上游')
+  assert.equal(hub.entries.has('serial-1'), false)
   await hub.dispose()
 })
 
@@ -264,15 +269,19 @@ test('hub: 上游重建清空旧 config/关键帧缓存，新流 delta 不放行
   await hub.dispose()
 })
 
-test('hub: 所有客户端 visible=false 立即释放上游（不等 close 帧），重新可见可再起', async () => {
+test('hub: 所有客户端 visible=false 进入后台宽限（不立即释放），到期才释放；重新订阅可再起', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
   hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
   await tick()
   hub.updatePresence('serial-1', a, { visible: false })
   await tick(20)
-  assert.equal(hub.entries.has('serial-1'), false, '全部不可见时立即移除 entry')
-  assert.equal(upstreams[0].stopped, true, '全部不可见时立即释放上游')
+  assert.equal(hub.entries.has('serial-1'), true, '后台宽限内保留 entry')
+  assert.equal(upstreams[0].stopped, false, '后台宽限内保留上游')
+  assert.equal(a.closed, false)
+  await tick(80)
+  assert.equal(hub.entries.has('serial-1'), false, '后台宽限到期后才移除 entry')
+  assert.equal(upstreams[0].stopped, true, '后台宽限到期后释放上游')
   assert.equal(a.closed, true)
 
   const b = makeConn()
@@ -301,7 +310,7 @@ test('hub: 一个可见 standby + 一个 presence visible=false 时，hidden 客
   await hub.dispose()
 })
 
-test('hub: close 无 reason 但 presence.visible=false 按 hidden 立即释放', async () => {
+test('hub: close 无 reason 但 presence.visible=false 按 hidden 进入后台宽限', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
   hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
@@ -309,6 +318,9 @@ test('hub: close 无 reason 但 presence.visible=false 按 hidden 立即释放',
   a.presence.visible = false
   hub.unsubscribe('serial-1', a, '')
   await tick(20)
+  assert.equal(hub.entries.has('serial-1'), true, '后台宽限内保留')
+  assert.equal(upstreams[0].stopped, false)
+  await tick(80)
   assert.equal(hub.entries.has('serial-1'), false)
   assert.equal(upstreams[0].stopped, true)
   await hub.dispose()
@@ -366,15 +378,18 @@ test('hub: stop 立即释放并关闭所有窗口', async () => {
   await hub.dispose()
 })
 
-test('hub: 窗口隐藏关闭（reason=hidden）立即释放上游，不等宽限期', async () => {
-  const { hub, upstreams } = makeHub()
+test('hub: 窗口隐藏关闭（reason=hidden）进后台宽限，到期才释放上游（不等同于普通 90s 宽限）', async () => {
+  const { hub, upstreams } = makeHub({ graceMs: 500 })
   const a = makeConn()
   hub.subscribe('serial-1', a)
   await tick()
   hub.unsubscribe('serial-1', a, 'hidden')
   await tick(20)
-  assert.equal(upstreams[0].stopped, true, '隐藏时立即停上游')
-  assert.equal(hub.entries.has('serial-1'), false, 'entry 立即移除')
+  assert.equal(upstreams[0].stopped, false, '隐藏后后台宽限内保留上游')
+  assert.equal(hub.entries.has('serial-1'), true)
+  await tick(80)
+  assert.equal(upstreams[0].stopped, true, '后台宽限（bgGraceMs=40）到期后释放上游')
+  assert.equal(hub.entries.has('serial-1'), false, '到期后 entry 移除')
   await hub.dispose()
 })
 
@@ -470,7 +485,7 @@ test('hub: 上游异常关闭后指数退避重试（retryCount 递增）', asyn
 
 test('hub: 抢占式租约：focused 页面即抢占，失焦保留，新 focused/interactAt 覆盖', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   try {
     const { hub, upstreams } = makeHub({
       lease,
@@ -544,7 +559,7 @@ test('hub: 抢占式租约：focused 页面即抢占，失焦保留，新 focuse
 
 test('hub: 租约 owner 隐藏/断开后下一可见客户端接手，上游不重建；全走后释放租约', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   try {
     const { hub, upstreams } = makeHub({ lease, graceMs: 40, leaseCheckMs: 60_000 })
     const a = makeConn()
@@ -592,7 +607,7 @@ test('hub: 租约 owner 隐藏/断开后下一可见客户端接手，上游不�
 
 test('hub: 外部租约占用时本地让出上游并保持 standby，租约释放后自动接手', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   try {
     lease.claim('serial-1', { id: 'OpenCode:2:b', app: 'OpenCode', pid: 2, clientId: 'b' })
     const { hub, upstreams } = makeHub({ lease, leaseCheckMs: 25 })
@@ -632,7 +647,7 @@ test('hub: 外部租约占用时本地让出上游并保持 standby，租约释�
 
 test('hub: starting 期间被外部租约抢占后再释放，能补起新上游且无僵尸状态', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   const upstreams = []
   class DeferredUpstream extends EventEmitter {
     constructor() {
@@ -712,7 +727,7 @@ test('hub: starting 期间被外部租约抢占后再释放，能补起新上游
 
 test('hub: 零客户端宽限期保留上游时，外部租约抢占立即释放避免双 viewer', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   try {
     const { hub, upstreams } = makeHub({ lease, graceMs: 400, leaseCheckMs: 25 })
     const a = makeConn()
@@ -742,7 +757,7 @@ test('hub: 零客户端宽限期保留上游时，外部租约抢占立即释放
 
 test('hub: 租约心跳续租不过期；外部租约过期后本地自动接手', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 120 })
+  const lease = new DeviceLease({ dir, ttlMs: 120 })
   try {
     const { hub, upstreams } = makeHub({ lease, leaseCheckMs: 25 })
     const a = makeConn()
@@ -775,7 +790,7 @@ test('hub: 租约心跳续租不过期；外部租约过期后本地自动接手
 
 test('hub: 宽限期 lease-lost 后同 serial 重新订阅，旧 grace timer 不得误删新 entry/上游', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
-  const lease = new MrcLease({ dir, ttlMs: 5000 })
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
   try {
     const { hub, upstreams } = makeHub({ lease, graceMs: 120, leaseCheckMs: 20 })
     const a = makeConn()
@@ -823,5 +838,54 @@ test('hub: 宽限期 lease-lost 后同 serial 重新订阅，旧 grace timer 不
     await hub.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 后台宽限期内重新订阅复用原上游（不重建）；bgGraceMs=0 立即释放', async () => {
+  const { hub, upstreams } = makeHub()
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  hub.unsubscribe('serial-1', a, 'hidden')
+  await tick(20)
+  assert.equal(hub.entries.has('serial-1'), true)
+  assert.equal(upstreams[0].stopped, false)
+  const b = makeConn()
+  hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 0 })
+  await tick()
+  assert.equal(upstreams.length, 1, '后台宽限期内回来复用原上游，不重建')
+  assert.equal(b.mrcRole, 'active')
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x01])
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(b.sent.filter((p) => Buffer.isBuffer(p)).length, 1, '宽限期内回来的客户端能收到关键帧')
+  await hub.dispose()
+
+  const { hub: hub2, upstreams: ups2 } = makeHub({ bgGraceMs: 0 })
+  const c = makeConn()
+  hub2.subscribe('serial-1', c, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  hub2.unsubscribe('serial-1', c, 'hidden')
+  await tick(20)
+  assert.equal(ups2[0].stopped, true, 'bgGraceMs=0 时隐藏立即释放（兼容旧行为）')
+  assert.equal(hub2.entries.has('serial-1'), false)
+  await hub2.dispose()
+})
+
+test('hub: 后台宽限默认 5 分钟，可用 bgGraceMs / env 覆盖（非法值回退默认）', () => {
+  const prev = process.env.ROKID_REMOTE_MRC_BG_GRACE_MS
+  try {
+    delete process.env.ROKID_REMOTE_MRC_BG_GRACE_MS
+    assert.equal(new MrcHub({ log: () => {} }).bgGraceMs, 300_000)
+    assert.equal(new MrcHub({ log: () => {}, bgGraceMs: 0 }).bgGraceMs, 0)
+    assert.equal(new MrcHub({ log: () => {}, bgGraceMs: 1234 }).bgGraceMs, 1234)
+    process.env.ROKID_REMOTE_MRC_BG_GRACE_MS = '4321'
+    assert.equal(new MrcHub({ log: () => {} }).bgGraceMs, 4321)
+    process.env.ROKID_REMOTE_MRC_BG_GRACE_MS = '-5'
+    assert.equal(new MrcHub({ log: () => {} }).bgGraceMs, 300_000)
+    process.env.ROKID_REMOTE_MRC_BG_GRACE_MS = 'abc'
+    assert.equal(new MrcHub({ log: () => {} }).bgGraceMs, 300_000)
+  } finally {
+    if (prev === undefined) delete process.env.ROKID_REMOTE_MRC_BG_GRACE_MS
+    else process.env.ROKID_REMOTE_MRC_BG_GRACE_MS = prev
   }
 })
