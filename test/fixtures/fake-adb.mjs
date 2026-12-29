@@ -11,6 +11,11 @@
 //   FAKE_ADB_PROPS    `adb shell getprop` 输出内容
 //   FAKE_ADB_DISPLAY  `adb shell dumpsys display` 输出内容
 //   FAKE_ADB_WM_SIZE  `adb shell wm size` 输出内容
+//   FAKE_ADB_HEAL_COUNTER 记录 `start-server` 调用次数的文件（adb 自愈测试）
+//   FAKE_ADB_CONNECT_FAIL_ROUNDS 与 FAKE_ADB_CONNECT_FAIL 配合：仅当 start-server
+//                        次数 <= 该值时 connect 失败（模拟第 N 轮后恢复）
+//   FAKE_ADB_CONNECT_ERROR            connect 失败时输出的错误原因（默认 Operation timed out）
+//   FAKE_ADB_DEVICES_FAIL_UNTIL_STARTS  start-server 次数达到该值前 `devices` 报 daemon 错
 
 import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
@@ -20,6 +25,22 @@ const state = process.env.FAKE_ADB_STATE
 const serverScript = process.env.FAKE_ADB_SERVER
 const controlFile = process.env.FAKE_ADB_CONTROL
 const argvFile = process.env.FAKE_ADB_ARGV
+const healCounter = process.env.FAKE_ADB_HEAL_COUNTER
+
+const readStartServerCount = () => {
+  if (!healCounter) return 0
+  try {
+    return Number(readFileSync(healCounter, 'utf8')) || 0
+  } catch {
+    return 0
+  }
+}
+
+const bumpStartServerCount = () => {
+  const next = readStartServerCount() + 1
+  if (healCounter) writeFileSync(healCounter, String(next))
+  return next
+}
 
 if (!state || !serverScript) {
   console.error('fake-adb: 缺少 FAKE_ADB_STATE / FAKE_ADB_SERVER')
@@ -65,12 +86,36 @@ const ok = (text) => {
 }
 
 const main = () => {
-  if (command === 'devices') return ok(process.env.FAKE_ADB_DEVICES || DEFAULT_DEVICES)
+  if (command === 'start-server') {
+    bumpStartServerCount()
+    return ok('* daemon started successfully\n')
+  }
+
+  if (command === 'kill-server') {
+    return ok('* daemon not running; starting now at tcp:5037\n')
+  }
+
+  if (command === 'devices') {
+    const failUntil = Number(process.env.FAKE_ADB_DEVICES_FAIL_UNTIL_STARTS || '')
+    if (Number.isInteger(failUntil) && failUntil > 0 && readStartServerCount() < failUntil) {
+      console.error("ADB server didn't ACK")
+      process.exit(1)
+    }
+    return ok(process.env.FAKE_ADB_DEVICES || DEFAULT_DEVICES)
+  }
 
   if (command === 'connect') {
     // 真实 adb 连接失败时也可能以 0 退出（如 Operation timed out），用来测 connect() 的输出判断
     if (process.env.FAKE_ADB_CONNECT_FAIL) {
-      return ok(`failed to connect to '${params[0] || ''}': Operation timed out\n`)
+      const failRounds = process.env.FAKE_ADB_CONNECT_FAIL_ROUNDS
+      let shouldFail = true
+      if (failRounds !== undefined && failRounds !== '' && Number.isFinite(Number(failRounds))) {
+        shouldFail = readStartServerCount() <= Number(failRounds)
+      }
+      if (shouldFail) {
+        const reason = process.env.FAKE_ADB_CONNECT_ERROR || 'Operation timed out'
+        return ok(`failed to connect to '${params[0] || ''}': ${reason}\n`)
+      }
     }
     return ok(`connected to ${params[0] || ''}\n`)
   }

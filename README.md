@@ -23,7 +23,7 @@
 
 | 部分 | 位置 | 职责 |
 |---|---|---|
-| 服务端 | `lib/index.js` | `/remote/*` 路由与 WS 升级：设备状态、截屏、tap/swipe/key、刷新、桥透传、Display 切换、scrcpy 流/控制 WS、MRC 起停与流 WS；adb watchdog（5s 检查、5/10s 退避、连续 3 次失败重启 adb server） |
+| 服务端 | `lib/index.js` | `/remote/*` 路由与 WS 升级：设备状态、截屏、tap/swipe/key、刷新、桥透传、Display 切换、scrcpy 流/控制 WS、MRC 起停与流 WS；adb watchdog（2s 检查、失败 2s/4s 退避；3s `adb devices` 探针异常时直接 SIGKILL 5037 的 adb 监听者 → `start-server` → 复验，不使用会卡死的 `adb kill-server`；`adb connect` 失败且 TCP 可达时最多 3 轮重启并重连全部可达 TCP 设备） |
 | 设备层 | `src/device.js` | adb 封装（设备发现、详情、Display、配置持久化、截屏、坐标换算、输入注入、connect 输出校验） |
 | scrcpy | `src/scrcpy/` | scrcpy 3.x 协议：会话握手、H264 Annex-B 切分、AU 组装、触摸注入、display_id 选择、直连传输 |
 | 多播中枢 | `src/scrcpy/hub.js` | 一个设备一条流、多页签共享；active/standby 抢占仲裁（presence + 抢占租约，只给 active 发帧，失焦保留、隐藏进后台宽限（默认 5 分钟，`bgGraceMs`，被 focused 抢占即让出）；无人观看 20s 自动停；Display 跟随（3s 复查 + 防抖重开）；会话意外结束自动重启；`reset()` 静默重启会话（客户端 WS 不断） |
@@ -49,10 +49,11 @@ POST /remote/repair/local-network → 修复 macOS 本地网络权限失效（�
 POST /remote/tap        {x,y,normalized?,serial?}
 POST /remote/swipe      {from,to,durationMs}
 POST /remote/key        {keycode}
-POST /remote/connect    {serial} 或 {host,port}   → 事务式：connect 校验 + 在线校验后才写配置；
-                                                    {remember:false} 只切当前页签（不改全局配置、不停其它设备会话），失败返回 502 且不留半截配置
-POST /remote/refresh    {serial?}  → 在线则跳过 adb connect，不在线才补连；scrcpy 会话静默重启（客户端 WS 不断）；
-                                     MRC 上游在跑时请求新关键帧（PLI）；返回 { ok, serial, connected[], reset[] }
+POST /remote/connect    {serial} 或 {host,port}   → 事务式：connect 校验 + 在线校验后才写配置；adb server 探针异常会先自愈
+                                                    （返回带 adbRestarted）；{remember:false} 只切当前页签（不改全局配置、不停其它设备会话），失败返回 502 且不留半截配置
+POST /remote/refresh    {serial?}  → 在线则跳过 adb connect，不在线才补连；adb server 异常先清理重启，connect 失败且 TCP 可达时重连
+                                     全部可达 TCP 设备；scrcpy 会话静默重启（客户端 WS 不断）；MRC 上游在跑时请求新关键帧（PLI）；
+                                     返回 { ok, serial, adbRestarted?, adbRecoveryFailure?, connected[], reset[] }
 POST /remote/display    {displayId,serial?}       → 保存 displayId 并停掉该设备旧投屏会话
 GET  /remote/scrcpy                → { sessions: [{serial, transport, scid, width, height, displayId, clients, frames, bytes, ...}] }
 POST /remote/scrcpy/stop           → 停会话 {serial?}
@@ -124,8 +125,10 @@ WS   /remote/control?serial=      → 控制专用通道：{type:'control', tool
 `~/.rokid-remote/config.json` 记录全局默认用户配置 `{ serial, host, port, displayId, displays, bridgePort, bridgeRemotePort, scrcpyTransport }`；**配置跟随会话**：DSH 每个会话/页签（或普通浏览器页签生成的 tab session id）通过 `x-rokid-session`（HTTP）/`?session=`（WS）带会话 key，服务端把 `/remote/connect`（remember）、`/remote/display`、`/remote/bridge/connect` 等写入 `<配置目录>/sessions/<safe>-<hash>.json`（全局默认 + 会话覆盖，`displays` 深合并），不同会话可各自远程不同设备、记忆各自 Display 与桥设置，互不覆盖；无会话 key 的旧客户端 / agent 工具仍读写全局配置。客户端 `source`（scrcpy/MRC）、`mrc-local` 偏好也按会话隔离存储；同设备物理流仍按 IP/SN 规范 key 全局唯一。配置字段说明：
 侧栏「连接」写入 host/port/serial；Display 下拉按设备 serial 写入 `displays[serial]`（`displayId` 保留给默认设备）；`/remote/connect` 成功后才落盘。
 **多页面/多设备隔离**：每个面板实例各自持有当前设备 serial（初始化取 `?serial=` 或按页签作用域持久化：DSH `sessionId` / `?panel=` / 普通浏览器页签 sessionStorage；切设备只改本实例 state/ref），请求显式带 serial；切换设备用 `POST /remote/connect {serial, remember:true}`（带 `x-rokid-session` 时写本会话配置，不改全局/其它会话；API 也支持 `remember:false` 仅切当前面板），不改全局配置也不停其它设备 hub；同一设备的多窗口共享 scrcpy/MRC 上游，不同设备各自独立（状态/Display/投屏/桥）。流归属用规范 key 聚合：网络设备按 IP（`ip:<ip>`）、USB/本地设备按 SN（`sn:<serial>`），同一设备用不同 serial 写法也不会重复建上游。服务端 `/remote/mrc`、`/remote/mrc/viewer*` 等路由均支持 `?serial=` 指定设备。
-服务端每 5s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 5s → 10s 退避）；
-连续 3 次失败自动 `adb kill-server` + `start-server` 重建（30s 内最多一次），状态在 `/remote/state` 的 `adb` 字段。
+服务端每 2s 检查一次配置里的 TCP serial，掉线自动 `adb connect`（offline/unauthorized 先 disconnect，失败按 2s → 4s 退避）。
+每轮先跑 3s 的 `adb devices` 探针：daemon 级错误/超时 → 直接 SIGKILL 5037 的 adb 监听者（确认是 adb 才杀）→ 截断超 20MB 的 adb 日志 → `start-server`（8s 超时）→ 复验；不再调用会卡死的 `adb kill-server`。
+`adb connect` 失败时只对目标 TCP 做 1s 纯探活：不可达=设备真离线、不动 adb server；可达=server 异常，最多 3 轮「重启复验 → 对全部可达 TCP 设备重新 connect」（轮间 500ms，全成功即停，仍失败下次 tick 继续）。
+状态在 `/remote/state` 的 `adb` 字段（`state` / `fails` / `restarts` / `lastError` / `lastAt`）。
 
 ## 设备能力配置表（Rokid vs 普通 Android）
 

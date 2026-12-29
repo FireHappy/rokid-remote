@@ -4,6 +4,7 @@
 
 | ID | 优先级 | 标题 | 完成日期 |
 |----|--------|------|----------|
+| DEV-056 | P1 | adb 掉线自愈同步：3 秒探针 + TCP 探活 + 最多 3 轮清理重启重连 | 2026-12-29 |
 | DEV-055 | P1 | 后台宽限：MRC/scrcpy 窗口隐藏后保留 5 分钟上游 + 被 focused 抢占即让出；MrcLease 更名 DeviceLease | 2026-12-29 |
 | DEV-054 | P1 | 适配 DSH 0.4.0-rc.1：版本声明 + 宿主 API 核查 + 真实重载验证 | 2026-12-27 |
 | DEV-053 | P1 | adb kill-server 卡死占住 5037：adbServerRestart 升级 SIGKILL 僵尸 server + 截断超限日志 | 2026-12-26 |
