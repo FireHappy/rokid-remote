@@ -754,7 +754,7 @@ test('scrcpy active: display 重开会话后新 active 必须重新等关键帧�
   }
 })
 
-test('scrcpy active: 隐藏客户端驱逐 active / 宽限期接入隐藏客户端都会立即停会话', async () => {
+test('scrcpy active: 隐藏客户端驱逐 active / 空闲宽限期接入隐藏客户端 → 进后台宽限（bgGraceMs 到期才停）', async () => {
   const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-scrcpy-hidden-'))
   const sessions = []
   const service = await createScrcpyService({
@@ -763,6 +763,7 @@ test('scrcpy active: 隐藏客户端驱逐 active / 宽限期接入隐藏客户�
     log: () => {},
     maxClients: 1,
     idleStopMs: 5000,
+    bgGraceMs: 80,
     leaseCheckMs: 25,
     resolveDisplayId: () => 0,
     createSession: (options) => {
@@ -779,22 +780,29 @@ test('scrcpy active: 隐藏客户端驱逐 active / 宽限期接入隐藏客户�
   try {
     await a.open
     await waitFor(() => sessions.length === 1 && sessions[0].running)
-    // maxClients=1：隐藏的 B 挤掉唯一 active A，无可见客户端 → 会话必须立即停
+    // maxClients=1：隐藏的 B 挤掉唯一 active A，无可见客户端 → 进后台宽限（bgGraceMs=80），到期才停
     b = connectWs(base + '&visible=0&focused=0&clientId=b&app=DSH&participant=DSH:1')
     await b.open
-    await waitFor(() => sessions[0].running === false, 3000, '驱逐 active 后隐藏客户端不得保活会话')
-    await waitFor(() => a.closed, 2000, '被驱逐客户端应收到关闭')
+    await sleep(30)
+    assert.equal(sessions[0].running, true, '驱逐 active 后隐藏客户端进后台宽限，宽限内保留会话')
     assert.equal(service.state().entries[0].active, null)
-
-    b.send({ type: 'presence', visible: true, focused: true, interactAt: 100 })
-    await waitFor(() => sessions.length === 2 && sessions[1].running)
+    await waitFor(() => sessions[0].running === false, 3000, '后台宽限到期无可见客户端后停会话')
+    await waitFor(() => a.closed, 2000, '被驱逐客户端应收到关闭')
+    await waitFor(() => service.state().entries.length === 0, 2000, '后台宽限到期清 entry')
     b.close(1000, 'released')
+
+    const b2 = connectWs(base + '&visible=1&focused=1&clientId=b2&app=DSH&participant=DSH:1')
+    await b2.open
+    await waitFor(() => sessions.length === 2 && sessions[1].running)
+    b2.close(1000, 'released')
     await waitFor(() => service.state().entries[0]?.clients === 0)
-    // 空闲宽限期内隐藏客户端接入：清掉 idleTimer 后仍必须立即停会话
+    // 空闲宽限期（idleStopMs=5000）内隐藏客户端接入：进入后台宽限，到期无可见客户端才停
     assert.equal(sessions[1].running, true, '空闲宽限期默认保留会话')
     c = connectWs(base + '&visible=0&focused=0&clientId=c&app=DSH&participant=DSH:1')
     await c.open
-    await waitFor(() => sessions[1].running === false, 3000, '宽限期接入隐藏客户端不得保活会话')
+    await sleep(30)
+    assert.equal(sessions[1].running, true, '后台宽限内隐藏客户端接入仍保留会话')
+    await waitFor(() => sessions[1].running === false, 3000, '后台宽限到期后停会话')
   } finally {
     try {
       a.ws.close()
@@ -804,6 +812,63 @@ test('scrcpy active: 隐藏客户端驱逐 active / 宽限期接入隐藏客户�
     } catch {}
     try {
       c?.ws.close()
+    } catch {}
+    await service.close()
+    rmSync(runtimeDir, { recursive: true, force: true })
+  }
+})
+
+test('scrcpy service: 后台宽限期间外部租约抢占 → 立即停会话让出并清 entry', async () => {
+  const runtimeDir = mkdtempSync(path.join(tmpdir(), 'rokid-scrcpy-bg-preempt-'))
+  const sessions = []
+  const service = await createScrcpyService({
+    port: 0,
+    runtimeDir,
+    log: () => {},
+    bgGraceMs: 4000,
+    idleStopMs: 5000,
+    leaseCheckMs: 25,
+    resolveDisplayId: () => 0,
+    createSession: (options) => {
+      const session = new FakeSession(options)
+      sessions.push(session)
+      return session
+    },
+  })
+  await service.listen()
+  const wsBase = service.url.replace(/^http/, 'ws')
+  const serial = '192.0.2.62:5555'
+  const streamKey = 'ip:192.0.2.62'
+  const url = `${wsBase}/remote/stream?serial=${encodeURIComponent(serial)}&visible=1&focused=1&interactAt=100&since=100&clientId=a&app=DSH&participant=DSH:5&pid=5&token=${service.token}`
+  const lease = new DeviceLease({ dir: path.join(runtimeDir, 'scrcpy-leases') })
+  const a = connectWs(url)
+  let a2 = null
+  try {
+    await a.open
+    await waitFor(() => sessions.length === 1 && sessions[0].running)
+    assert.equal(lease.read(streamKey).owner.id, 'DSH:5:a')
+
+    a.close(1000, 'hidden')
+    await waitFor(() => lease.read(streamKey) === null, 2000, '隐藏立即释放租约')
+    await sleep(50)
+    assert.equal(sessions[0].running, true, '后台宽限内保留会话')
+    assert.equal(service.state().entries.length, 1)
+
+    lease.claim(streamKey, { id: 'OpenCode:6:b', app: 'OpenCode', pid: 6, clientId: 'b' })
+    await waitFor(() => sessions[0].running === false, 2000, '外部 focused 租约抢占必须立即停会话让出')
+    await waitFor(() => service.state().entries.length === 0, 2000, '被抢占后清掉空 entry')
+
+    // 抢占方释放后新客户端回来：重新起会话
+    lease.release(streamKey, 'OpenCode:6:b')
+    a2 = connectWs(url.replace('clientId=a', 'clientId=a2').replace('since=100', 'since=200'))
+    await a2.open
+    await waitFor(() => sessions.length === 2 && sessions[1].running, 3000, '抢占方释放后可重新起会话')
+  } finally {
+    try {
+      a.ws.close()
+    } catch {}
+    try {
+      a2?.ws?.close()
     } catch {}
     await service.close()
     rmSync(runtimeDir, { recursive: true, force: true })

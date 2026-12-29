@@ -521,8 +521,13 @@ export class ScrcpyHub {
     if (entry.clients.size === 0) {
       if (lease && lease.owner) {
         if (entry.session) {
+          // 后台宽限期间被外部 focused 宿主抢占：立即停会话让出，且没有窗口可留 → 清掉 entry
           this._applyActive(entry, null)
+          this._clearLeaseTimer(entry)
           this._suspendForLease(entry)
+          if (this.entries.get(entry.key) === entry && !entry.clients.size && !entry.session) {
+            this.entries.delete(entry.key)
+          }
         } else {
           this._clearLeaseTimer(entry)
         }
@@ -826,9 +831,10 @@ export class ScrcpyHub {
     this._selectActive(entry)
     if (entry.activeConn !== conn) {
       if (!entry.activeConn) {
-        // 只剩隐藏客户端，或 maxClients 驱逐了唯一 active 而新客户端隐藏：立即释放会话，避免设备空转
+        // 只剩隐藏客户端（或 maxClients 驱逐了唯一 active 而新客户端隐藏）：进后台宽限，
+        // 默认保留会话 bgGraceMs，到期无可见客户端才停（被 focused 抢占由 _leaseTick 立即让出）。
         this._applyActive(entry, null)
-        this._suspendForLease(entry)
+        this._scheduleBackgroundRelease(entry)
       }
       return entry.session
     }
@@ -943,9 +949,9 @@ export class ScrcpyHub {
       if (entry.clients.size > 0 && !this.disposed) {
         this._selectActive(entry)
         if (!entry.activeConn) {
-          // 剩余客户端都不可见（例如只剩隐藏窗口）：不要让旧会话继续占设备编码
+          // 剩余客户端都不可见（例如只剩隐藏窗口）：进后台宽限，到期无可见客户端才停会话
           this._applyActive(entry, null)
-          this._suspendForLease(entry)
+          this._scheduleBackgroundRelease(entry)
         } else {
           this._ensureStarted(entry)
         }
@@ -954,8 +960,8 @@ export class ScrcpyHub {
       if (entry.clients.size === 0 && !this.disposed) {
         if (!(this.lease && entry.session)) this._clearLeaseTimer(entry)
         if (reason === 'hidden') {
-          this._clearLeaseTimer(entry)
-          // 后台宽限：保留会话 bgGraceMs，期间新客户端回来直接复用；到期无客户端才停
+          // 后台宽限：保留会话 bgGraceMs，期间新客户端回来直接复用；到期无客户端才停。
+          // 保留 lease timer：宽限期若外部 focused 宿主抢到租约，_leaseTick 立即让出（不双 viewer）。
           this._scheduleBackgroundRelease(entry)
           return
         }
