@@ -11,7 +11,8 @@
 - DSH 0.4 右侧栏 API 迁移：会话头 utilities 入口改为通过原生 `ctx.sidebarRight.openTab('rokid-remote')` 打开/聚焦当前会话页签，并用 `ctx.sidebarRightTabs.register()` 登记页签类型（`id`/`kind` 均为 `rokid-remote`，含引导入口卡片），移除 better-sidebar 适配与 `ctx.inject(['betterSidebar'])`；`exports.inject` 现为 `['slots', 'sidebarRight', 'sidebarRightTabs']`。正文/标题仍走 `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title` 槽，正文通过宿主注入的 `useTabInfo()` 读取 `tab.visible` 驱动会话头按钮选中态；左侧栏 `sidebar.panellist` + `main` 与 `/remote/*` 路由 API 不变。
 
 ### Fixed
-- adb server 卡死在 kill-server 退出流程时（adb 33.0.1 实测：`adb_server_cleanup()` 的 `kick_all_transports()` 阻塞在 `std::thread::join()`，5037 一直被占，之后所有 adb 命令报 `ADB server didn't ACK` / `Address already in use`）watchdog 的重启自愈彻底失效：`adbServerRestart()` 现在在 kill-server 后检查 5037 是否还被监听，确认是 adb 进程后 SIGKILL 掉僵尸 server 再 start-server（非 adb 监听者不动），并在重启前截断超过 20MB 的 adb server 日志。
+- adb server 异常时自愈不可靠：不再调用可能卡死的 `adb kill-server`（adb 33.0.1 实测 `adb_server_cleanup()` 的 `kick_all_transports()` 阻塞在 `std::thread::join()`，5037 一直被占，之后所有 adb 命令报 `ADB server didn't ACK` / `Address already in use`）——watchdog 每 2s 用 3s `adb devices` 探针检查（daemon 级错误/超时），发现异常直接 `lsof` 找 5037 监听者、`ps` 确认是 adb 后 SIGKILL，再 `adb start-server`（8s 超时）并复验；重启前截断超过 20MB 的 adb server 日志。
+- `adb connect` 失败时只对目标 TCP 做 1s 纯探活：不可达视为设备真离线、不动 adb server（修复配置的 TCP 设备长期不可达时反复重启 adb 踢掉其它在线设备）；可达则最多 3 轮「清理重启 → 对全部可达 TCP 设备重新 connect」（轮间 500ms，全成功即停，仍失败下次 tick 继续，不无限循环），并携带已知在线 TCP 设备，避免重启时把它们踢掉。`/remote/connect`、`/remote/refresh` 与 watchdog 均接入该逻辑，`/remote/connect` 失败返回 502、`/remote/refresh` 在 `connected[]` 中如实报告；新增 `adbServerOptions` 注入与单测/集成测试（假 adb + 本地 TCP 监听）。
 
 ## [1.9.0] - 2026-12-25
 

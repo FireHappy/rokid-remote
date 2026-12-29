@@ -11,6 +11,7 @@
 | dev | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | dev | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | dev | DEV-031 | P1 | active | lead | 回退 DEV-030 性能优化并定位投屏不稳定根因 |
+| dev | DEV-056 | P1 | active | lead | adb 掉线自愈同步：3 秒探针 + TCP 探活 + 最多 3 轮清理重启重连 |
 
 ## 等人拍板
 
@@ -38,5 +39,5 @@
 | dev | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
 | dev | DEV-048 | P1 | 发版 v1.8.0（scrcpy 独立服务 + active/standby 仲裁 + adb/清理修复） | 2026-12-25 |
 
-*最后更新：2026-12-29 15:13*
+*最后更新：2026-12-29 17:37*
 <!-- awf:status:end -->

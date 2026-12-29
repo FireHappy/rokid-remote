@@ -441,7 +441,7 @@ test('killStuckAdbServer：不杀不是 adb 的端口监听者', async () => {
   }
 })
 
-test('adbServerRestart：kill-server 后仍被 adb 监听 → SIGKILL 僵尸 server → 再 start-server', async () => {
+test('adbServerRestart：直接 SIGKILL 监听 5037 的 adb → start-server → devices 复验', async () => {
   const { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } = await import('node:fs')
   const { spawn } = await import('node:child_process')
   const { tmpdir } = await import('node:os')
@@ -500,7 +500,7 @@ test('adbServerRestart：kill-server 后仍被 adb 监听 → SIGKILL 僵尸 ser
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line)),
-      [['kill-server'], ['start-server']],
+      [['start-server'], ['devices']],
     )
   } finally {
     process.env.PATH = oldPath
@@ -539,7 +539,7 @@ test('adbServerRestart：端口没有残留监听者时走正常路径，不杀�
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line)),
-      [['kill-server'], ['start-server']],
+      [['start-server'], ['devices']],
     )
   } finally {
     if (oldAdb === undefined) delete process.env.ROKID_REMOTE_ADB
@@ -547,4 +547,200 @@ test('adbServerRestart：端口没有残留监听者时走正常路径，不杀�
     if (oldArgv === undefined) delete process.env.FAKE_ADB_ARGV
     else process.env.FAKE_ADB_ARGV = oldArgv
   }
+})
+
+test('probeAdbServer：正常 / daemon 错误 / 超时 / adb 缺失 分类', async () => {
+  const { chmodSync, mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const { probeAdbServer } = await import('../src/device.js')
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-remote-probe-'))
+  const fakeAdb = path.join(dir, 'adb')
+  const fakeScript = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    'fixtures',
+    'fake-adb-probe.mjs',
+  )
+  writeFileSync(fakeAdb, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`)
+  chmodSync(fakeAdb, 0o755)
+  const oldMode = process.env.FAKE_ADB_PROBE_MODE
+  try {
+    process.env.FAKE_ADB_PROBE_MODE = 'ok'
+    assert.equal((await probeAdbServer({ adbPath: fakeAdb, timeoutMs: 1000 })).kind, 'ok')
+
+    process.env.FAKE_ADB_PROBE_MODE = 'daemon'
+    const daemon = await probeAdbServer({ adbPath: fakeAdb, timeoutMs: 1000 })
+    assert.equal(daemon.ok, false)
+    assert.equal(daemon.kind, 'daemon_error')
+    assert.match(daemon.message, /ACK/i)
+
+    process.env.FAKE_ADB_PROBE_MODE = 'hang'
+    const timeout = await probeAdbServer({ adbPath: fakeAdb, timeoutMs: 100 })
+    assert.equal(timeout.ok, false)
+    assert.equal(timeout.kind, 'timeout')
+
+    const missing = await probeAdbServer({
+      adbPath: path.join(dir, 'no-such-adb'),
+      timeoutMs: 100,
+    })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.kind, 'adb_missing')
+  } finally {
+    if (oldMode === undefined) delete process.env.FAKE_ADB_PROBE_MODE
+    else process.env.FAKE_ADB_PROBE_MODE = oldMode
+  }
+})
+
+test('probeTcpReachable：仅 host:port 可连接时为 true', async () => {
+  const net = (await import('node:net')).default
+  const { probeTcpReachable } = await import('../src/device.js')
+  const server = net.createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  assert.equal(
+    await probeTcpReachable(`127.0.0.1:${port}`, { timeoutMs: 500 }),
+    true,
+  )
+  await new Promise((resolve) => server.close(resolve))
+  assert.equal(
+    await probeTcpReachable(`127.0.0.1:${port}`, { timeoutMs: 200 }),
+    false,
+  )
+  assert.equal(await probeTcpReachable('not-a-serial'), false)
+})
+
+test('ensureAdbServerHealthy：adb 缺失不重启；探测异常才清理重启一次', async () => {
+  const { ensureAdbServerHealthy } = await import('../src/device.js')
+  let recoverCalls = 0
+  const missing = await ensureAdbServerHealthy({
+    probeImpl: async () => ({ ok: false, kind: 'adb_missing', message: 'adb not found' }),
+    recoverImpl: async () => {
+      recoverCalls += 1
+      return { recovered: true, probe: { ok: true, kind: 'ok' } }
+    },
+  })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.missing, true)
+  assert.equal(missing.restarted, false)
+  assert.equal(recoverCalls, 0)
+
+  const healed = await ensureAdbServerHealthy({
+    probeImpl: async () => ({ ok: false, kind: 'timeout', message: 'adb devices timed out' }),
+    recoverImpl: async () => {
+      recoverCalls += 1
+      return { recovered: true, probe: { ok: true, kind: 'ok' } }
+    },
+  })
+  assert.equal(healed.ok, true)
+  assert.equal(healed.restarted, true)
+  assert.equal(recoverCalls, 1)
+})
+
+test('healAdbConnections：每轮重启后重连全部 reachable TCP 设备，全部成功即停', async () => {
+  const { healAdbConnections } = await import('../src/device.js')
+  const entries = [
+    { serial: '10.0.0.1:5555', ok: false, message: 'No route to host' },
+    { serial: '10.0.0.2:5555', ok: false, message: 'No route to host' },
+    { serial: '10.0.0.3:5555', ok: true, message: 'adb 在线', reconnectOnHeal: true },
+  ]
+  let round = 0
+  const connects = []
+  const sleeps = []
+  const result = await healAdbConnections(entries, {
+    tcpProbeImpl: async () => true,
+    recoverImpl: async () => {
+      round += 1
+      return { recovered: true, killed: [4242], message: '' }
+    },
+    connectImpl: async (serial) => {
+      connects.push(serial)
+      if (serial === '10.0.0.1:5555' && round === 1) {
+        return { ok: false, output: 'No route to host' }
+      }
+      return { ok: true, output: `connected to ${serial}` }
+    },
+    sleepImpl: async (ms) => sleeps.push(ms),
+  })
+  assert.equal(round, 2)
+  assert.equal(result.adbRestarted, true)
+  assert.equal(result.rounds, 2)
+  assert.deepEqual(result.killed, [4242, 4242])
+  assert.deepEqual(sleeps, [500])
+  for (const serial of ['10.0.0.1:5555', '10.0.0.2:5555', '10.0.0.3:5555']) {
+    assert.equal(
+      connects.filter((item) => item === serial).length,
+      2,
+      `${serial} 每轮都应重新 connect`,
+    )
+  }
+  assert.ok(entries.every((entry) => entry.ok))
+})
+
+test('healAdbConnections：TCP 不可达不动 adb server；3 轮仍失败会停止', async () => {
+  const { healAdbConnections } = await import('../src/device.js')
+  let recoverCalls = 0
+  let connectCalls = 0
+  const offline = [{ serial: '10.0.0.9:5555', ok: false, message: 'No route to host' }]
+  const skipped = await healAdbConnections(offline, {
+    tcpProbeImpl: async () => false,
+    recoverImpl: async () => {
+      recoverCalls += 1
+      return { recovered: true, killed: [1], message: '' }
+    },
+    connectImpl: async () => {
+      connectCalls += 1
+      return { ok: true, output: 'connected' }
+    },
+  })
+  assert.equal(skipped.rounds, 0)
+  assert.equal(skipped.adbRestarted, false)
+  assert.equal(recoverCalls, 0)
+  assert.equal(connectCalls, 0)
+  assert.equal(offline[0].ok, false)
+
+  const stillBroken = [{ serial: '10.0.0.9:5555', ok: false, message: 'No route to host' }]
+  recoverCalls = 0
+  connectCalls = 0
+  const exhausted = await healAdbConnections(stillBroken, {
+    tcpProbeImpl: async () => true,
+    recoverImpl: async () => {
+      recoverCalls += 1
+      return { recovered: true, killed: [1], message: '' }
+    },
+    connectImpl: async () => {
+      connectCalls += 1
+      return { ok: false, output: 'No route to host' }
+    },
+    sleepImpl: async () => {},
+  })
+  assert.equal(recoverCalls, 3)
+  assert.equal(connectCalls, 3)
+  assert.equal(exhausted.rounds, 3)
+  assert.equal(exhausted.adbRestarted, true)
+  assert.equal(stillBroken[0].ok, false)
+})
+
+test('healAdbConnections：adb 缺失只尝试一次，不无限重试', async () => {
+  const { healAdbConnections } = await import('../src/device.js')
+  let recoverCalls = 0
+  const entries = [{ serial: '10.0.0.9:5555', ok: false, message: 'No route to host' }]
+  const result = await healAdbConnections(entries, {
+    tcpProbeImpl: async () => true,
+    recoverImpl: async () => {
+      recoverCalls += 1
+      return {
+        recovered: false,
+        killed: [],
+        probe: { ok: false, kind: 'adb_missing', message: 'adb not found' },
+        message: 'adb not found',
+      }
+    },
+    sleepImpl: async () => {},
+  })
+  assert.equal(recoverCalls, 1)
+  assert.equal(result.adbRestarted, false)
+  assert.equal(result.rounds, 0)
+  assert.match(result.message, /adb not found/)
 })

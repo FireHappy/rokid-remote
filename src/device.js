@@ -12,6 +12,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import net from 'node:net'
 import { promisify } from 'node:util'
 import { accessSync, constants as fsConstants } from 'node:fs'
 import { mkdir, readFile, rename, stat, truncate, writeFile } from 'node:fs/promises'
@@ -54,17 +55,25 @@ export function adbBin() {
   return resolveAdbBin()
 }
 
-const ADB_SERVER_PORT = 5037
+export const ADB_SERVER_PORT = 5037
+export const ADB_PROBE_TIMEOUT_MS = 3000
+export const ADB_START_SERVER_TIMEOUT_MS = 8000
+export const ADB_INSPECT_TIMEOUT_MS = 2000
+export const ADB_RESTART_SETTLE_MS = 150
+export const ADB_HEAL_MAX_ROUNDS = 3
+export const ADB_HEAL_RETRY_DELAY_MS = 500
+export const TCP_REACH_TIMEOUT_MS = 1000
 const ADB_SERVER_LOG_MAX_BYTES = 20 * 1024 * 1024
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** 当前监听 adb server 端口的 pid（lsof；没装/没监听 → []）。
  *  adb 默认端口 5037（adb 客户端/服务端实际用 ADB_SERVER_SOCKET 或 tcp:5037，这里只需默认值）。 */
-export async function adbServerListenerPids(port = ADB_SERVER_PORT) {
+export async function adbServerListenerPids(port = ADB_SERVER_PORT, options = {}) {
+  const { lsofPath = 'lsof', timeoutMs = ADB_INSPECT_TIMEOUT_MS } = options || {}
   try {
-    const { stdout } = await execFileAsync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
-      timeout: 3000,
+    const { stdout } = await execFileAsync(lsofPath, ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+      timeout: timeoutMs,
     })
     return String(stdout || '')
       .split(/\s+/)
@@ -84,19 +93,28 @@ function isAdbExecutable(command) {
 
 /** 杀掉仍占着 adb server 端口的「僵尸」adb server（只杀确认是 adb 的进程）。
  *  返回被 SIGKILL 的 pid 列表。 */
-export async function killStuckAdbServer(port = ADB_SERVER_PORT) {
+export async function killStuckAdbServer(port = ADB_SERVER_PORT, options = {}) {
+  const {
+    listenerPids = (p) => adbServerListenerPids(p),
+    psCommand = async (pid) => {
+      const { stdout } = await execFileAsync('ps', ['-o', 'comm=', '-p', String(pid)], {
+        timeout: ADB_INSPECT_TIMEOUT_MS,
+      })
+      return String(stdout || '')
+    },
+    killImpl = (pid, signal) => process.kill(pid, signal),
+  } = options || {}
   const killed = []
-  for (const pid of await adbServerListenerPids(port)) {
+  for (const pid of await listenerPids(port)) {
     let command = ''
     try {
-      const { stdout } = await execFileAsync('ps', ['-o', 'comm=', '-p', String(pid)], { timeout: 3000 })
-      command = String(stdout || '').trim()
+      command = String((await psCommand(pid)) || '').trim()
     } catch {
       continue
     }
     if (!isAdbExecutable(command)) continue
     try {
-      process.kill(pid, 'SIGKILL')
+      killImpl(pid, 'SIGKILL')
       killed.push(pid)
     } catch {
       /* 进程可能刚好自己退了 */
@@ -132,44 +150,315 @@ export async function trimAdbServerLog(maxBytes = ADB_SERVER_LOG_MAX_BYTES, path
   return trimmed
 }
 
-/** 重启 adb server（仅 watchdog 连续重连失败时使用；会短暂影响同机其它 adb 使用者）。
+const ADB_DAEMON_ERROR_PATTERN = new RegExp(
+  [
+    'cannot connect to daemon',
+    'failed to start daemon',
+    'daemon still not running',
+    "server didn't ACK",
+    'protocol fault',
+    'could not install \\*smartsocket\\* listener',
+    'could not install .* listener',
+    'cannot bind .*:5037',
+    "server version .* doesn't match this client",
+    'adb server is out of date',
+  ].join('|'),
+  'i',
+)
+
+function daemonErrorLine(text) {
+  const line = String(text || '')
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .find((item) => item && ADB_DAEMON_ERROR_PATTERN.test(item))
+  return line || ''
+}
+
+/** 用 3s 的 `adb devices` 探针判断 adb server 是否可用。
+ *  - 超时 / daemon 级错误：server 卡死或异常，需要清理重启
+ *  - adb_missing：adb 可执行文件不存在，不能重启（直接如实报告） */
+export async function probeAdbServer(options = {}) {
+  const { adbPath = adbBin(), timeoutMs = ADB_PROBE_TIMEOUT_MS } = options || {}
+  try {
+    const { stdout = '', stderr = '' } = await execFileAsync(adbPath, ['devices'], {
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf8',
+    })
+    const output = String(stdout || '') + String(stderr || '')
+    const line = daemonErrorLine(output)
+    if (line) return { ok: false, kind: 'daemon_error', message: line, output }
+    return { ok: true, kind: 'ok', message: '', output }
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      return {
+        ok: false,
+        kind: 'adb_missing',
+        message: error.message || 'adb executable not found',
+        output: '',
+      }
+    }
+    const output = [error?.stdout, error?.stderr, error?.message].filter(Boolean).join('\n')
+    const line = daemonErrorLine(output)
+    if (line) return { ok: false, kind: 'daemon_error', message: line, output }
+    const timedOut = Boolean(
+      error &&
+        (error.killed ||
+          error.signal === 'SIGTERM' ||
+          error.signal === 'SIGKILL' ||
+          /timed out|timeout/i.test(error.message || '')),
+    )
+    if (timedOut) {
+      return {
+        ok: false,
+        kind: 'timeout',
+        message: `adb devices timed out after ${timeoutMs}ms`,
+        output,
+      }
+    }
+    return {
+      ok: false,
+      kind: 'daemon_error',
+      message: `adb devices failed: ${String(
+        error && error.message ? error.message : error,
+      ).slice(0, 300)}`,
+      output,
+    }
+  }
+}
+
+/** 纯 TCP 探活：目标 host:port 在 timeoutMs 内能否建立连接。
+ *  只探测，不重启 adb server；真离线设备不会触发 server 重启。 */
+export function probeTcpReachable(address, options = {}) {
+  const {
+    timeoutMs = TCP_REACH_TIMEOUT_MS,
+    connectImpl = (opts) => net.connect(opts),
+  } = options || {}
+  const { ip, port } = parseSerial(String(address || '').trim())
+  if (!ip || !port) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let settled = false
+    let socket
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      try {
+        socket?.destroy()
+      } catch {
+        /* ignore */
+      }
+      resolve(value)
+    }
+    try {
+      socket = connectImpl({ host: ip, port })
+    } catch {
+      finish(false)
+      return
+    }
+    socket.setTimeout(timeoutMs)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+    socket.once('close', () => finish(false))
+  })
+}
+
+/** 清理 → 重启 → 复验 adb server。
  *
- *  adb 33.0.1 实测：server 收到 kill 请求后进 exit() → adb_server_cleanup() →
- *  kick_all_transports() → std::thread::join() 永不返回（被卡住的 transport 线程），
- *  5037 一直被占；之后所有客户端 `ADB server didn't ACK` / `Address already in use`，
- *  仅靠 kill-server + start-server 永远自愈不了。所以 kill 后等一小会，如果端口还被
- *  adb 监听，就 SIGKILL 这个僵尸 server 再 start-server。 */
-export async function adbServerRestart(options = {}) {
+ *  adb 33.0.1 实测：server 卡死后 `adb kill-server` 也可能卡住（exit → cleanup →
+ *  join 永不返回，5037 一直被占）。因此这里不再走 kill-server：直接 lsof 找 5037
+ *  监听者、ps 确认进程名是 adb 后 SIGKILL，再 start-server（8s 超时）并复验。
+ *  只杀确认是 adb 的进程；adb 缺失时不重启。 */
+export async function recoverAdbServer(options = {}) {
   const {
     port = ADB_SERVER_PORT,
     logMaxBytes = ADB_SERVER_LOG_MAX_BYTES,
     logPaths = adbServerLogPaths(),
+    settleMs = ADB_RESTART_SETTLE_MS,
+    adbPath = adbBin(),
+    probeTimeoutMs = ADB_PROBE_TIMEOUT_MS,
+    startServerTimeoutMs = ADB_START_SERVER_TIMEOUT_MS,
+    listenerPidsImpl,
+    psCommandImpl,
+    killImpl,
+    sleepImpl = sleep,
+    probeImpl,
   } = options || {}
   const results = []
-  const step = async (args) => {
-    try {
-      const out = await adbRaw(args, { timeout: 8000 })
-      const text = String(out || '').trim()
-      if (text) results.push(text)
-      return true
-    } catch (error) {
-      results.push(String(error && error.message ? error.message : error))
-      return false
-    }
+  let killed = []
+  try {
+    killed = await killStuckAdbServer(port, {
+      listenerPids: listenerPidsImpl,
+      psCommand: psCommandImpl,
+      killImpl,
+    })
+  } catch (error) {
+    results.push(`inspect adb server failed: ${String(error?.message || error)}`)
   }
-
-  await step(['kill-server'])
-  await sleep(300) // 正常退出的 server 需要一点时间释放端口
-  const killed = await killStuckAdbServer(port)
   if (killed.length) {
     results.push(`killed stuck adb server: ${killed.join(',')}`)
-    await sleep(200)
+    await sleepImpl(settleMs)
   }
-  const trimmed = await trimAdbServerLog(logMaxBytes, logPaths)
+  let trimmed = []
+  try {
+    trimmed = await trimAdbServerLog(logMaxBytes, logPaths)
+  } catch {
+    /* 日志截断失败不影响重启 */
+  }
   if (trimmed.length) results.push(`trimmed adb server log: ${trimmed.join(',')}`)
+  let started = false
+  let startError = ''
+  try {
+    await execFileAsync(adbPath, ['start-server'], {
+      timeout: startServerTimeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf8',
+    })
+    started = true
+  } catch (error) {
+    startError =
+      error && error.code === 'ENOENT'
+        ? 'adb executable not found'
+        : String(error && error.message ? error.message : error)
+    results.push(startError)
+  }
+  const probe = probeImpl
+    ? await probeImpl({ timeoutMs: probeTimeoutMs, adbPath })
+    : await probeAdbServer({ timeoutMs: probeTimeoutMs, adbPath })
+  const recovered = Boolean(probe && probe.ok)
+  const message = recovered
+    ? 'adb server 已重启'
+    : String(probe?.message || startError || 'adb server 重启失败')
+  return { recovered, killed, trimmed, started, probe, message, log: results.join(' | ') }
+}
 
-  await step(['start-server'])
-  return results.join(' | ')
+/** 兼容旧调用：返回日志字符串（新逻辑内部不再 kill-server）。 */
+export async function adbServerRestart(options = {}) {
+  const result = await recoverAdbServer(options)
+  const parts = []
+  if (result.killed.length) parts.push(`killed stuck adb server: ${result.killed.join(',')}`)
+  if (result.trimmed.length) parts.push(`trimmed adb server log: ${result.trimmed.join(',')}`)
+  if (result.message) parts.push(result.message)
+  return parts.join(' | ')
+}
+
+/** adb 探针一次：正常直接返回；adb 缺失不重启；超时 / daemon 级错误清理重启并复验一次。 */
+export async function ensureAdbServerHealthy(options = {}) {
+  const {
+    adbPath = adbBin(),
+    probeTimeoutMs = ADB_PROBE_TIMEOUT_MS,
+    probeImpl,
+    recoverImpl = recoverAdbServer,
+  } = options || {}
+  const probe = probeImpl
+    ? await probeImpl({ timeoutMs: probeTimeoutMs, adbPath })
+    : await probeAdbServer({ timeoutMs: probeTimeoutMs, adbPath })
+  if (probe.ok) return { ok: true, restarted: false, missing: false, probe }
+  if (probe.kind === 'adb_missing' || probe.missing === true) {
+    return { ok: false, restarted: false, missing: true, probe }
+  }
+  const recovery = await recoverImpl(options)
+  return {
+    ok: Boolean(recovery && recovery.recovered),
+    restarted: Boolean(recovery && recovery.recovered),
+    missing: Boolean(recovery && recovery.probe && recovery.probe.kind === 'adb_missing'),
+    probe: (recovery && recovery.probe) || probe,
+    recovery,
+  }
+}
+
+/** `adb connect` 失败后的自愈：
+ *  1. 只对失败的 TCP serial 做 1s 纯 TCP 探活；不可达 = 设备真离线 → 不动 adb server；
+ *  2. 可达 = server 异常态：最多 3 轮「清理重启复验 → 重连本轮全部可达设备」；
+ *  3. 每轮都会重启 server 并带走上一轮连接，所以所有 reachable 设备每轮重新 connect；
+ *  4. 全部成功立即停；3 轮仍失败如实返回，下次刷新继续重试，不无限循环。
+ *  entries 会被原地更新；可把已知在线 TCP 设备标记 reconnectOnHeal:true 一并带上，
+ *  避免重启时把它们踢掉（DEV-046）。 */
+export async function healAdbConnections(entries, options = {}) {
+  const {
+    connectImpl = connect,
+    tcpProbeImpl = probeTcpReachable,
+    recoverImpl = recoverAdbServer,
+    sleepImpl = sleep,
+    maxRounds = ADB_HEAL_MAX_ROUNDS,
+    retryDelayMs = ADB_HEAL_RETRY_DELAY_MS,
+    write = false,
+  } = options || {}
+  const list = Array.isArray(entries) ? entries : []
+  const result = { adbRestarted: false, rounds: 0, killed: [], message: '' }
+  const failedTcp = list.filter(
+    (entry) =>
+      entry &&
+      entry.ok === false &&
+      typeof entry.serial === 'string' &&
+      entry.serial.includes(':'),
+  )
+  if (!failedTcp.length) return result
+  const reachable = []
+  for (const entry of failedTcp) {
+    let reachableFlag = false
+    try {
+      reachableFlag = Boolean(await tcpProbeImpl(entry.serial))
+    } catch {
+      reachableFlag = false
+    }
+    if (reachableFlag) reachable.push(entry)
+  }
+  if (!reachable.length) return result
+  const onlineTcp = list.filter(
+    (entry) =>
+      entry &&
+      entry.ok === true &&
+      entry.reconnectOnHeal === true &&
+      typeof entry.serial === 'string' &&
+      entry.serial.includes(':'),
+  )
+  reachable.push(...onlineTcp)
+  const roundsLimit = Math.max(1, Number(maxRounds) || ADB_HEAL_MAX_ROUNDS)
+  for (let round = 1; round <= roundsLimit; round++) {
+    let recovery
+    try {
+      recovery = await recoverImpl(options)
+    } catch (error) {
+      recovery = {
+        recovered: false,
+        killed: [],
+        probe: { ok: false, kind: 'error', message: String(error?.message || error) },
+        message: String(error?.message || error),
+      }
+    }
+    if (Array.isArray(recovery?.killed) && recovery.killed.length) {
+      result.killed.push(...recovery.killed)
+    }
+    if (!recovery || !recovery.recovered) {
+      result.message = String(
+        (recovery && recovery.message) || 'adb server 重启失败',
+      ).slice(0, 300)
+      if (recovery && recovery.probe && recovery.probe.kind === 'adb_missing') break
+    } else {
+      result.adbRestarted = true
+      result.rounds = round
+      result.message = ''
+      for (const entry of reachable) {
+        let retried
+        try {
+          retried = await connectImpl(entry.serial, {
+            write: entry.write === true || write,
+          })
+        } catch (error) {
+          retried = { ok: false, output: error instanceof Error ? error.message : String(error) }
+        }
+        entry.ok = Boolean(retried && retried.ok)
+        entry.message =
+          String((retried && (retried.output ?? retried.message)) || '').trim() ||
+          (entry.ok ? 'adb connect 成功' : 'adb connect 失败')
+        entry.skipped = false
+      }
+      if (reachable.every((entry) => entry.ok)) break
+    }
+    if (round < roundsLimit) await sleepImpl(retryDelayMs)
+  }
+  return result
 }
 
 /** 配置文件路径（ROKID_REMOTE_CONFIG 供测试覆盖） */
