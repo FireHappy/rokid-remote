@@ -7,3 +7,4 @@
 | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | DEV-031 | P1 | active | lead | 回退 DEV-030 性能优化并定位投屏不稳定根因 |
+| DEV-057 | P1 | active | lead | 页签切回黑一下：后台宽限期内保持 active 流（MRC 客户端隐藏不再断 WS，Hub 保留 active） |

@@ -452,7 +452,12 @@ export class ScrcpyHub {
 
   _pickActive(entry) {
     const candidates = this._visibleClients(entry)
-    if (!candidates.length) return null
+    if (!candidates.length) {
+      // 全部窗口隐藏（后台宽限期内）：保留当前 active 连接继续收帧，切回页签即续帧，不重建解码器
+      const cur = entry.activeConn
+      if (cur && entry.clients.has(cur) && cur.readyState === 1) return cur
+      return null
+    }
     const focused = candidates.filter((conn) => (conn.presence || {}).focused !== false)
     const pool = focused.length ? focused : candidates
     pool.sort((a, b) => this._comparePresence(a, b))
@@ -552,8 +557,18 @@ export class ScrcpyHub {
           if ((!entry.session || !entry.session.running) && !entry.startPromise) this._ensureStarted(entry)
         }
       } else if (known) {
-        this._selectActive(entry)
-        this._ensureStarted(entry)
+        if (known === conn && known.readyState === 1 && !this._visibleClients(entry).length) {
+          // 全部窗口隐藏（后台宽限）：owner 仍是本地 active - 续租并保持 active，不降 standby
+          try {
+            if (!this.lease.renew(entry.key, lease.owner.id)) this._selectActive(entry)
+          } catch {
+            /* ignore */
+          }
+          if ((!entry.session || !entry.session.running) && !entry.startPromise) this._ensureStarted(entry)
+        } else {
+          this._selectActive(entry)
+          this._ensureStarted(entry)
+        }
       } else if (conn || entry.session) {
         // 外部宿主抢走租约：让出并停本地会话，本地客户端保持 standby
         this._selectActive(entry)
@@ -703,6 +718,17 @@ export class ScrcpyHub {
         lease = this.lease.read(entry.key)
       } catch {
         lease = null
+      }
+    }
+    // 全部窗口隐藏（后台宽限 5 分钟）：保留当前 active 连接与租约，切回页签不重建解码器；
+    // 一旦租约被外部宿主抢走（owner 非本地）仍走下面逻辑让出（standby + suspendForLease）。
+    if (!visible.length) {
+      const keeper = entry.activeConn
+      const ownerId = lease && lease.owner && lease.owner.id
+      const ownerLocal = !ownerId || [...entry.clients].some((c) => c && c.ownerId === ownerId)
+      if (keeper && entry.clients.has(keeper) && keeper.readyState === 1 && ownerLocal) {
+        if (ownerId !== keeper.ownerId) this._claimLease(entry, keeper)
+        return
       }
     }
     let next = null
@@ -882,28 +908,19 @@ export class ScrcpyHub {
     if (presence && Number.isFinite(Number(presence.interactAt))) p.interactAt = Number(presence.interactAt)
     if (p.order === undefined) p.order = ++entry.nextOrder
     conn.presence = p
-    if (this.lease) {
-      if (p.visible === false) {
-        try {
-          const lease = this.lease.read(entry.key)
-          if (lease && lease.owner && lease.owner.id === conn.ownerId) {
-            this.lease.release(entry.key, conn.ownerId)
-          }
-        } catch {
-          /* ignore */
-        }
-      } else if (p.focused === true) {
-        this._maybePreemptLease(entry, conn)
-      }
+    if (this.lease && p.focused === true) {
+      // 获得焦点/最近交互 → 直接抢占租约（隐藏时的交接由 _selectActive 按可见客户端处理）
+      this._maybePreemptLease(entry, conn)
     }
     this._selectActive(entry)
     this._ensureStarted(entry)
+    if (this.lease && entry.clients.size > 0) this._ensureLeaseTimer(entry)
     const anyVisible = [...entry.clients].some(
       (client) => this._isOpen(client) && (!client.presence || client.presence.visible !== false),
     )
     if (!anyVisible && entry.clients.size > 0 && !this.disposed) {
-      this._applyActive(entry, null)
-      // 后台宽限：窗口隐藏不再立即停会话（bgGraceMs 到期无客户端才停；focused 抢占照常让出）
+      // 后台宽限：窗口隐藏不再立即停会话、不发 standby/不拆画布（bgGraceMs 到期无客户端才停；
+      // focused 抢占 / 外部租约仍由 _selectActive 正常让出）
       this._scheduleBackgroundRelease(entry)
     }
     return true

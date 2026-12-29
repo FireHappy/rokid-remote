@@ -291,6 +291,70 @@ test('hub: 所有客户端 visible=false 进入后台宽限（不立即释放）
   await hub.dispose()
 })
 
+test('hub: 全部窗口隐藏 → 保留 active/上游/画布，不降 standby；切回可见不重建、不重发 config', async () => {
+  const { hub, upstreams } = makeHub({ graceMs: 5000, bgGraceMs: 5000 })
+  const a = makeConn()
+  hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 0 })
+  await tick()
+  const key = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0xaa])
+  upstreams[0].emit('config', { codec: 'avc1.64001F' })
+  upstreams[0].emit('frame', { key: true, unit: key })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 1)
+  const configsBefore = a.sent.map(textOf).filter((m) => m && m.type === 'config').length
+
+  hub.updatePresence('serial-1', a, { visible: false })
+  await tick(10)
+  assert.equal(hub.entries.get('serial-1').activeConn, a, '全部隐藏后 active 仍是原连接')
+  const statesAfterHidden = a.sent.map(textOf).filter((m) => m && m.type === 'state').map((m) => m.state)
+  assert.equal(statesAfterHidden.includes('standby'), false, '全部隐藏不再下发 standby（客户端不拆画布/不重建解码器）')
+  assert.equal(upstreams[0].stopped, false, '后台宽限内保留上游')
+
+  // 隐藏期间仍是 active，继续收帧（页面只是隐藏，解码器/画布还在）
+  const delta = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9b])
+  upstreams[0].emit('frame', { key: false, unit: delta })
+  assert.equal(a.sent.filter((p) => Buffer.isBuffer(p)).length, 2, '隐藏窗口宽限内继续收帧')
+
+  // 切回页签：不重建上游、不重发 config（画布与解码器原样保留）
+  hub.updatePresence('serial-1', a, { visible: true, focused: true })
+  await tick(10)
+  assert.equal(upstreams.length, 1, '切回不重建上游')
+  assert.equal(a.sent.map(textOf).filter((m) => m && m.type === 'config').length, configsBefore, '切回不重发 config')
+  assert.equal(a.mrcRole, 'active')
+  await hub.dispose()
+})
+
+test('hub: 全部隐藏时租约保留并续租给 active；新可见窗口出现仍可接管（不重建上游）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-'))
+  const lease = new DeviceLease({ dir, ttlMs: 400 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, graceMs: 5000, bgGraceMs: 5000, leaseCheckMs: 30 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, { visible: true, focused: true, since: 100, interactAt: 100, clientId: 'a', participant: 'DSH:1' })
+    await tick()
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+
+    hub.updatePresence('serial-1', a, { visible: false })
+    await tick(10)
+    assert.equal(lease.read('serial-1')?.owner.id, 'DSH:1:a', '全部隐藏不立即释放租约')
+    await tick(500)
+    assert.equal(lease.read('serial-1')?.owner.id, 'DSH:1:a', '后台宽限内隐藏的 active 仍续租（租约不因 TTL 过期被别人抢）')
+    assert.equal(upstreams[0].stopped, false)
+    assert.equal(upstreams.length, 1)
+
+    // 新的可见窗口出现：owner 已隐藏 → 让出租约给新可见者，上游不重建
+    const b = makeConn()
+    hub.subscribe('serial-1', b, { visible: true, focused: true, since: 200, interactAt: 200, clientId: 'b', participant: 'DSH:1' })
+    await tick(20)
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:b')
+    assert.equal(a.mrcRole, 'standby')
+    assert.equal(b.mrcRole, 'active')
+    assert.equal(upstreams.length, 1, '隐藏→可见交接不重建上游')
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('hub: 一个可见 standby + 一个 presence visible=false 时，hidden 客户端不收帧且不改 active', async () => {
   const { hub, upstreams } = makeHub()
   const a = makeConn()
@@ -599,6 +663,42 @@ test('hub: 租约 owner 隐藏/断开后下一可见客户端接手，上游不�
     await tick(80)
     assert.equal(hub.entries.has('serial-1'), false)
     assert.equal(upstreams[0].stopped, true)
+    await hub.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('hub: 全部窗口隐藏保留租约期间外部 claim → 立即让出（停上游 + 下发 standby）', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'rokid-hub-lease-hidden-'))
+  const lease = new DeviceLease({ dir, ttlMs: 5000 })
+  try {
+    const { hub, upstreams } = makeHub({ lease, graceMs: 4000, leaseCheckMs: 25 })
+    const a = makeConn()
+    hub.subscribe('serial-1', a, {
+      visible: true,
+      focused: true,
+      since: 100,
+      interactAt: 100,
+      clientId: 'a',
+      app: 'DSH',
+      participant: 'DSH:1',
+    })
+    await tick()
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a')
+    assert.equal(upstreams.length, 1)
+    assert.equal(a.mrcRole, 'active')
+    // 全部窗口隐藏：保留 active / 租约 / 上游（后台宽限）
+    hub.updatePresence('serial-1', a, { visible: false })
+    assert.equal(lease.read('serial-1').owner.id, 'DSH:1:a', '隐藏期间保留租约')
+    assert.equal(upstreams[0].stopped, false, '隐藏期间保留上游')
+    assert.equal(a.mrcRole, 'active', '隐藏期间不降级 standby')
+    // 外部宿主 claim → 立即让出：停上游、窗口降 standby、连接保留
+    lease.claim('serial-1', { id: 'OpenCode:9:b', app: 'OpenCode', pid: 9, clientId: 'b' })
+    await tick(80)
+    assert.equal(upstreams[0].stopped, true, '外部 claim 后立即停上游')
+    assert.equal(a.mrcRole, 'standby', '外部 claim 后本地窗口降为 standby')
+    assert.equal(a.closed, false, '窗口连接保留')
     await hub.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })

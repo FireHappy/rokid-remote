@@ -11,6 +11,7 @@
 | dev | DEV-008 | P0 | review | lead | 相机控制器（远程控制链路第一里程碑） |
 | dev | DEV-012 | P2 | active | lead | 原生共享纹理解码（IOSurface 零拷贝，多窗口共用一个解码结果） |
 | dev | DEV-031 | P1 | active | lead | 回退 DEV-030 性能优化并定位投屏不稳定根因 |
+| dev | DEV-057 | P1 | active | lead | 页签切回黑一下：后台宽限期内保持 active 流（MRC 客户端隐藏不再断 WS，Hub 保留 active） |
 
 ## 等人拍板
 
@@ -38,5 +39,5 @@
 | dev | DEV-050 | P1 | Rokid Remote 入口图标加入 DSH 左侧栏（sidebar.panellist + main 面板） | 2026-12-25 |
 | dev | DEV-049 | P1 | scrcpy 解码器错误自愈后 UI 仍停在「流断开，点此重连」 | 2026-12-25 |
 
-*最后更新：2026-12-29 18:05*
+*最后更新：2026-12-29 18:33*
 <!-- awf:status:end -->
