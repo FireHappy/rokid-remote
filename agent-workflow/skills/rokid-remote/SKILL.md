@@ -177,7 +177,7 @@ ws.onmessage = (ev) => console.log(ev.data)
 ```sh
 node --check lib/index.js && node --check lib/client.js && node --check src/device.js && node --check src/bridge.js
 node --test "test/*.test.js"        # 以当前仓库测试输出为准
-./agent-workflow/check_workflow.sh  # 账本/框架校验
+awf check  # 账本/框架校验
 ```
 
 发版：从 `package.json` 读取当前版本（当前为 `1.9.0`，不要从本技能抄旧版本）+ `CHANGELOG.md` → 本地 commit + 注释 tag，**不 push**，推送由用户触发。
