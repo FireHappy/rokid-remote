@@ -267,7 +267,7 @@ node --test test/bridge.test.js              # 假 adb + WS 假桥
 ```sh
 node --check lib/index.js && node --check lib/client.js && node --check src/device.js && node --check src/bridge.js
 node --test "test/*.test.js"
-./agent-workflow/check_workflow.sh
+awf check
 ```
 
 `node --test` 的 session 用例用假 adb + 假 scrcpy server 把「握手 → 帧解析 → 控制包字节」整条链路跑通，不需要真机。
