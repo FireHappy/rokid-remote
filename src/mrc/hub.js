@@ -31,7 +31,7 @@ export class MrcHub {
     this.onConnected = opts.onConnected ?? (() => {})
     // 上游启动失败回调（服务用于识别 EHOSTUNREACH 是否为本地网络权限失效并触发 failover）
     this.onStartError = opts.onStartError ?? (() => {})
-    // 可选跨宿主抢占式租约（src/lease.js）：focused 覆盖抢流、失焦保留、隐藏/断开让出
+    // 可选跨宿主抢占式租约（src/lease.js）：focused 覆盖抢流、失焦保留；隐藏保留 active/租约，断开/停止让出
     this.lease = opts.lease ?? null
     this.participant = opts.participant ?? { id: `mrc:${process.pid}`, app: 'local', pid: process.pid }
     this.leaseCheckMs = Math.max(20, Number(opts.leaseCheckMs ?? 500))
@@ -462,8 +462,9 @@ export class MrcHub {
     if (entry.clients.size === 0 && !this.disposed) {
       // 宽限期若仍保留上游，保留租约定时器监测外部抢占；无上游才清掉
       if (!(this.lease && entry.upstream)) this._clearLeaseTimer(entry)
-      // 窗口隐藏 = 进后台：不再立即释放上游，保留 bgGraceMs（默认 5 分钟）以便快速切回，
-      // 期间 focused 窗口/宿主抢占租约即让出（隐藏时已释放租约）；0 = 旧行为立即释放。
+      // 保持 WS 的隐藏只上报 presence.visible=false，由 _selectActive 保留 active/租约；
+      // 此处 WS 已断开时租约已释放，仅让上游进入后台宽限 bgGraceMs（默认 5 分钟），
+      // 期间 focused 窗口/宿主抢占租约即让出；0 = 立即释放。
       // 失焦/切源仍走 90s 宽限期，保证切窗口秒接。
       const hidden = reason === 'hidden' || Boolean(conn.presence && conn.presence.visible === false)
       if (hidden) this._scheduleRelease(entry, this.bgGraceMs)

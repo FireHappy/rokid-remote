@@ -48,7 +48,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let panelActive = false
   let wasActive = false
   // 当前面板所属的 OpenCode 会话：内嵌页靠 ?session= 生成客户端 sessionKey，
-  // 否则所有会话共用一个 embed webview 的 sessionStorage，配置会串。（DEV-036）
+  // 否则所有会话共用一个 embed webview 的 sessionStorage，配置会串。
   let sessionId = ''
   let embedSessionId = ''
 

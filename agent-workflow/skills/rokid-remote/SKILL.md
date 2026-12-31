@@ -3,7 +3,7 @@ name: rokid-remote
 description: 使用 Rokid Remote 插件投屏、控制 Rokid Station3（面板操作 / /remote/* 接口 / 47654 桥工具 / agent 自动化 / 排障）
 whenToUse: 当需要投屏、点击/滑动/按键、相机接管、UXR 测试模式，或排查面板黑屏、连不上、桥不通、延迟高时加载；本仓库自身开发也先读本技能
 lifecycle: active
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-31
 review_after: 2027-03-31
 ---
 
@@ -31,12 +31,12 @@ node agent-workflow/skills/rokid-remote/scripts/probe.mjs <GUI端口>  # 一次�
 
 | 功能 | 操作 | 说明 |
 | --- | --- | --- |
-| 实时投屏 | 打开页签自动连 | scrcpy 3.3.4 H264 → WebCodecs 解码 → canvas；默认 60fps、按 Display 原生分辨率编码，只编码左眼 1920×1200 |
+| 实时投屏 | 打开页签自动连 | Rokid 设备默认 MRC · Gray，普通设备默认 scrcpy；scrcpy 5.0.1 H264 → WebCodecs 解码 → canvas，默认 60fps、按 Display 原生分辨率编码，只编码左眼 1920×1200 |
 | 切换设备 | 顶部输入 `IP` + `端口` → 连接 | 事务式：先连、再校验设备在线，成功才写配置；失败顶部红字，不会留半截配置 |
-| 切换 Display | 顶部下拉 | 眼镜屏、内置屏、虚拟 scrcpy 屏都会列出；`displayId` 持久化 |
+| 切换 Display | 顶部下拉 | 眼镜屏、内置屏及非工具自建虚拟屏（排除 scrcpy/MRC 自建虚拟屏）；`displayId` 持久化 |
 | 触摸注入 | 画面点击/拖动 | 单击进入相机接管前：普通 touch 点击/滑动 |
 | 相机接管 | 单击画面 | 左键=设备鼠标、右键拖拽视角、滚轮、WASD/QE 移动、R 归位、双击 Space 退出 |
-| 截屏 | 右下角按钮 | 走 `/remote/screenshot`（adb 截屏兜底通道） |
+| 截屏 | 右下角按钮 | 有画面时从 canvas 导出 PNG，无 WebCodecs 时走 `/remote/screenshot` 兜底 |
 | 录屏 | 右下角按钮 | 浏览器 MediaRecorder 录制 canvas |
 
 快捷键（接管状态）：`W/A/S/D` 平移、`Q/E` 升降、`R` 归位、`右键拖拽` 旋转、`滚轮` 前后、`双击 Space` 退出。
@@ -59,7 +59,7 @@ node agent-workflow/skills/rokid-remote/scripts/probe.mjs <GUI端口>  # 一次�
 
 - `serial`：adb 设备标识，优先于 host:port。
 - `displayId`：要投的屏幕；留空则自动选眼镜屏（EXTERNAL 或 3840×1200）。
-- `scrcpyTransport`：`direct`＝server 反向连宿主 TCP（低延迟，推荐）；`adb`＝传统 adb forward；也可以在 `ScrcpySession` 打开时用 `ROKID_REMOTE_SCRCPY_TRANSPORT=adb` 覆盖。
+- `scrcpyTransport`：`direct`＝server 反向连宿主 TCP（低延迟，推荐）；`adb`＝传统 adb forward；插件入口只读该配置，`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 `ScrcpySession` 时生效。
 - 其他环境变量：`ROKID_REMOTE_ADB`（adb 路径）、`ROKID_REMOTE_SERIAL`、`ROKID_REMOTE_BIT_RATE`、`ROKID_REMOTE_MAX_FPS`、`ROKID_REMOTE_SCRCPY_SERVER`。
 
 ## 3. 接口速查（`/remote/*`，需 cookie）
@@ -163,14 +163,14 @@ ws.onmessage = (ev) => console.log(ev.data)
 | 症状 | 先查 | 处理 |
 | --- | --- | --- |
 | 面板空白/一直「流断开，重连中」 | `/remote/state` 的 `device.connected`；`/remote/scrcpy` 的 `sessions` | 设备掉线先 `adb connect`；有会话但没 clients 检查 WS 鉴权/插件进程 |
-| 反复进出面板「闪一下黑」 | 会话日志 `[scrcpy]`；面板版本 | 已修复（config 先于帧 + 客户端等 config 建解码器）；旧进程需刷新/重启 DSH |
+| 反复进出面板「闪一下黑」 | 会话日志 `[scrcpy]`；确认已加载当前版本 | 当前实现保证 config 先于帧、客户端等 config 建解码器；仍复现时刷新/重启 DSH 重载插件 |
 | 画面全黑但眼镜里有内容 | `dumpsys SurfaceFlinger` 里 `isSecure=true` 的合成层 | secure 层内容 shell 级采集拿不到（screencap/scrcpy 都会黑），只能换画面源或让 app 走非 secure surface |
 | 相机接管失败 | `POST /remote/bridge {"tool":"sdk.state"}` | 先看桥是否 `forwarded/reachable`；`bridge-no-listener`＝app 没起桥（app 没集成 RokidRemote 或没运行） |
-| `adb ... device not found` | `adb devices`、设备 WiFi | 插件有 5/10/20/30s 退避重连；手动 `adb disconnect <serial> && adb connect <serial>` |
+| `adb ... device not found` | `adb devices`、设备 WiFi | watchdog 每 2s 检查、失败 2s→4s 退避重连；adb server 异常时自动清理重启；也可手动 `adb disconnect <serial> && adb connect <serial>` |
 | 点击漂/不跟手 | 设备端是否画了光标；桥 RTT | 面板本地光标已使用兼容回滚逻辑；控延迟优先看 WiFi（5GHz/重传率）与设备负载 |
 | 面板改了没生效 | 改的是 `lib/*`（服务端）还是 `client.js`（客户端） | 客户端刷新即可；服务端需重启 DSH |
 
-**部署坑**：profile 里 `~/.dsh/profiles/desktop/node_modules/rokid-remote` 是**硬链接快照**，`pnpm install` 不会因 `file:` 目录内容变化而刷新——改完代码要手动 `cp` 覆盖对应文件，再按上表刷新/重启。
+**部署坑**：桌面 profile 默认以 `link:` 软链安装（`node_modules/rokid-remote` 指向仓库），改完代码重载 bundle 即可生效；若 profile 使用 `file:` 拷贝安装，则需重新 `pnpm install` 或手动 `cp` 覆盖对应文件后再刷新/重启。
 
 ## 7. 验证与发版
 
@@ -184,7 +184,7 @@ node --test "test/*.test.js"        # 以当前仓库测试输出为准
 
 ## 8. 注意事项
 
-- 不要 `kill` 正在被面板使用的 scrcpy `app_process`；会话没人看 20s 会自动停，残留 server 可用 `adb shell ps -A | grep app_process` 定位后清理旧 scid。
+- 不要 `kill` 正在被面板使用的 scrcpy `app_process`；窗口隐藏/无人观看进入后台宽限（默认 5 分钟，到期无可见客户端才停），残留 server 可用 `adb shell ps -A | grep app_process` 定位后清理旧 scid。
 - 设备端 app 必须包含 `RokidRemote` 模块（SDK 分支 `feat/rokidremote` 或合并后的分支），否则 47654 永不监听。
 - `screencap -d` 要传 `dumpsys SurfaceFlinger --display-id` 里的 display **token**，不是 `displayId`。
 - 改 `dev_UXR_v4.2` 之外的临时 SDK 分支打出来的包要记清分支，避免和正式包混淆。

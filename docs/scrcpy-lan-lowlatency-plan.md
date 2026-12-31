@@ -1,48 +1,44 @@
-# scrcpy 局域网低延迟方案
+# scrcpy 局域网低延迟设计
 
-> 2026-11-25 · 结论先行版 · 对应 DEV-011「交互延迟优化」
+> 主题：scrcpy 投屏的传输与呈现链路设计，重点说明局域网直连 TCP 的选型、实现与回退边界。
 
 ## 1. 结论
 
-**推荐：局域网直连 TCP（已实现原型）+ 客户端呈现链路收尾，UDP 作为下一档备选。**
+**采用局域网直连 TCP（direct）+ adb forward 兜底。**
 
-已实测：直连相比现在走 `adb forward` 的通路，帧到达抖动 p95 从 **196ms → 33ms**，p99 从 **280ms → 62ms**，p50 从 **31.5ms → 12.1ms**（同一设备、同一编码参数，相对值口径见 §3）。这是目前最大、最确定的一块收益，且不需要再改客户端画面链路。
+直连相比走 `adb forward` 的通路，帧到达抖动显著降低：同一设备、同一编码参数下，相对延迟 p50 31.5ms → 12.1ms，p95 196.1ms → 33.1ms，p99 279.8ms → 62.0ms，帧间隔从成串突发变为 16ms 级均匀到达。直连失败自动回退 `adb`，面板不会黑屏。
 
-下一步优先级：
-1. **直连 TCP 转正**（配置开关 `scrcpyTransport=direct`，失败自动回退 adb）——代码已就绪，等一次 DSH 重启后面板实测；
-2. **客户端呈现链路收尾**：收到帧 → 解码 → 绘制用 `requestAnimationFrame` 对齐 vsync，去掉 canvas 2D 的额外拷贝（16ms 级）；
-3. **UDP 传输（自研 H264 分片 + 简单 ARQ/FEC）**：把重传抖动从内核 TCP 队列里拿掉，目标 p99 < 30ms；
-4. 设备端编码参数再压一档（CBR、baseline、无 B 帧、`i-frame-interval` 已经是 1）。
+当前传输层由 `src/scrcpy/session.js` 实现（`transport=adb|direct`），默认由配置 `scrcpyTransport` 决定；`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 session 时生效，插件入口只读配置。
 
-
-## 2. 延迟分解与现状
+## 2. 延迟分解
 
 端到端链路：
 
-```
+```text
 app 渲染 → VirtualDisplay 合成 → MediaCodec 编码 → 传输(adb forward / 直连)
         → 浏览器 WebSocket 收包 → VideoDecoder 解码 → canvas 绘制 → 屏幕合成
 ```
 
-已做的优化（都已提交并在跑）：
+当前已固化的优化：
 
 | 项 | 内容 | 收益 |
 |---|---|---|
 | 60fps | `max_fps=60`，帧间隔 33ms → 16.7ms | 拖动/移动类操作明显 |
-| frame_meta | `send_frame_meta=true`，按包长切帧 | 去掉 AU 收口等下一帧的 +1 帧（~16–33ms） |
-| 左眼裁剪 | `crop=1920:1200:0:0` | 像素减半，编码/传输/解码全线下降 |
-| 周期 IDR | `video_codec_options=i-frame-interval=1` | 丢帧后 ~2s 内恢复，不再永久冻结 |
+| frame_meta | `send_frame_meta=true`，每包 `[8B PTS][4B size]`，按包长切帧 | 去掉 AU 收口等下一帧的 +1 帧（~16–33ms） |
+| 左眼裁剪 | 3840×1200 眼镜屏 `crop=1920:1200:0:0` | 像素减半，编码/传输/解码全线下降 |
+| 周期 IDR | `video_codec_options=i-frame-interval=1` | 丢帧后快速恢复，不永久冻结 |
 | 控制通道 | `/remote/control` 独立 WS + latest-wins 合并 | 指针 60Hz 不再排队堆积 |
 | 指针合并 | move 8ms 合批 | 高频 move 降频，减少桥上排队 |
+| 画布呈现 | 等比「完整显示」+「1:1」切换 | 长屏/眼镜屏不截断，可逐像素查看 |
 
-剩余可压缩项（按量级排序）：
+传输链路中的主要瓶颈：
 
-1. **adb forward 的转发队列**（TCP over adbd 的代理 socket）：抖动 p95 约 200ms，是当前最大瓶颈；
+1. **adb forward 的转发队列**（TCP over adbd 代理 socket）：抖动 p95 约 200ms；
 2. **浏览器 canvas 绘制**：`drawImage` 到 2D canvas 再等 compositor，最坏多一帧（16ms）；
-3. **编码器缓冲**：MediaCodec 默认有 1–2 帧的流水线深度；`max-fps` 与 CBR 可减少波动；
-4. **WebSocket 消息拷贝**：大帧（~80KB）在 Node 侧拼接/编码有少量开销（µs 级，可忽略）。
+3. **编码器缓冲**：MediaCodec 默认有 1–2 帧流水线深度；
+4. **WebSocket 消息拷贝**：大帧（~80KB）在 Node 侧拼接/编码有 µs 级开销，可忽略。
 
-## 3. 实测数据（2026-11-25 11:1x）
+## 3. 直连与 adb 的实测对比
 
 条件：Rokid Station3 / 192.168.3.102:5555、display 2（HDMI 眼镜屏）、crop 1920×1200、60fps、8Mbps、`i-frame-interval=1`、`send_frame_meta=true`、8 秒采样、同一台 Mac、同一 WiFi（5GHz）。
 
@@ -59,55 +55,39 @@ app 渲染 → VirtualDisplay 合成 → MediaCodec 编码 → 传输(adb forwar
 | 帧间隔 p50 | 0.2 ms（成串到） | 16.6 ms（均匀） | 从「突发」变「匀速」 |
 | 帧间隔 p95 | 62 ms | 36 ms | 更稳 |
 
-结论：直连把「成串突发」变成了「16ms 匀速」，肉眼感受会差一个档。绝对端到端（眼镜看到 → 屏幕看到）仍需外部测量（高速相机拍计时器），本轮不做承诺，避免未复测就下结论。
+结论：直连把「成串突发」变成「16ms 匀速」。绝对端到端（眼镜看到 → 屏幕看到）仍需外部测量，不以相对数据代替。
 
 ## 4. 方案对比
 
-### A. 继续 adb forward + 调参（不推荐作为主路径）
-- 改动最小，但 adb 代理的排队抖动无法从根上解决；p95 仍在 150–200ms。
-- 只适合做兜底：设备不在同一网段、或局域网直连被防火墙挡住时用。
+### A. 仅 adb forward + 调参（兜底）
+- 改动最小，但 adb 代理的排队抖动无法从根上解决，p95 仍在 150–200ms。
+- 适用场景：设备不在同一网段、局域网直连被防火墙挡住、直连失败回退。
 
-### B. 局域网直连 TCP（已实现原型，推荐转正）
-- 魔改 scrcpy server：新增 `tcp_host` / `tcp_port`，server 反向连回宿主的两个 TCP 连接（顺序：video → control）。
-- 宿主侧 `ScrcpySession` 新增 `transport=direct`：本地 `net.Server` 监听临时端口，`adb shell` 起 server 后 accept 两条回连，读 dummy/设备名/宽高，后续协议与 adb 模式完全一致。
+### B. 局域网直连 TCP（当前主路径）
+- scrcpy server 支持 `tcp_host` / `tcp_port`，反向连回宿主的两个 TCP 连接（顺序：video → control）。
+- 宿主侧 `ScrcpySession` 在 `transport=direct` 时用本地 `net.Server` 监听临时端口（绑定同网段 IPv4），`adb shell` 起 server 后 accept 两条回连，读 dummy/设备名/宽高，后续协议与 adb 模式完全一致。
 - 传输路径：设备 → (TCP) → 宿主 Node，跳过 adbd 的 localabstract 代理。
-- 回退：直连失败自动 `transport=adb` 重试一次，面板不会黑屏。
-- 待补：防火墙提示、端口白名单、局域网 IP 变化（每次会话重新探测宿主同网段 IPv4）。
+- 回退：直连失败自动切 `transport=adb` 并用原版 jar 重试一次。
+- 安全：只接受来自目标设备 IP 的回连（其它来源立即断开）；监听端口仅本次会话使用。
+- 资源：固定远端 jar 名 `scrcpy-server-<ver>`，启动时写临时文件再 `mv` 原子覆盖；正常 stop 只释放自己的 socket/forward/进程，不无条件 `kill -9` 其它宿主会话，残留清理仅在 `cleanupStale: true` 时执行。
 
-### C. 自研 UDP 分片（下一档）
-- H.264 access unit 切 NAL 包，每包带 seq/frameId/fragIdx；接收端按 frameId 重组，缺片先等 15ms，然后整帧丢弃（只要最新帧）。
-- 不用内核 TCP 的重传队列，丢包由上层用 FEC/关键帧请求兜底（已经有周期性 IDR，恢复成本低）。
-- 代价：需要自己处理乱序/丢包/MTU（约 1200B payload），实现量比 B 大 3–5 倍。
-- 预期：p99 从 62ms 降到 20–30ms；但帧率稳定性依赖 WiFi 质量。
+### C. 自研 UDP 分片（不在当前范围）
+- 思路：H.264 access unit 切 NAL 包，每包带 seq/frameId/fragIdx；接收端按 frameId 重组，缺片先等 15ms，然后整帧丢弃（只要最新帧）。
+- 不依赖内核 TCP 重传队列，丢包由上层 FEC/关键帧请求兜底（已有周期性 IDR）。
+- 代价：需自行处理乱序/丢包/MTU（约 1200B payload），实现量约为 B 的 3–5 倍。
+- 预期：p99 从 62ms 降到 20–30ms；帧率稳定性依赖 WiFi 质量。
 
+## 5. 配置与行为
 
-## 5. 里程碑与验收
+- 配置 `~/.rokid-remote/config.json` 的 `scrcpyTransport: "direct"` 开启直连；默认 `adb`。
+- 依赖 `vendor/scrcpy-server-direct`（当前基于 scrcpy 5.0.1 源码打 `tcp_host`/`tcp_port` 补丁编译），与官方 `vendor/scrcpy-server` 协议兼容；版本不匹配或直连失败时回退 adb + 原版 jar。
+- 宿主 IP 探测 `detectHostIp(serial)`：优先与设备 IP 同网段 IPv4，其次第一个非回环地址；探测失败回退 adb。
+- `/remote/scrcpy` 返回会话 `transport` 字段用于诊断。
 
-| 阶段 | 内容 | 验收 |
-|---|---|---|
-| P0（今天） | 直连 TCP 转正（配置开关 + 自动回退 + 文档） | 面板实际跑直连；`/remote/scrcpy` state 里能看 `transport` |
-| P1 | 客户端呈现收尾：rAF 对齐 + 离屏/WebGL 绘制 + 去掉多余拷贝 | 面板内注入仪表：收包→画面时间 p95 < 25ms |
-| P2 | 编码参数二次调优：CBR、baseline、无 B 帧、`max-fps=60` 固化 | 同场景 p95 不比 P0 差，码率波动 < ±15% |
-| P3 | UDP 传输（自研分片 + 最新帧丢弃） | p99 < 30ms、无花屏（丢帧即整帧丢弃） |
-| P4 | 端到端外部测量（高速相机）与回归 | 形成可复测的绝对延迟基线 |
+## 6. 风险与边界
 
-## 6. 风险与回滚
-
-- **自定义 server jar**：`vendor/scrcpy-server-direct` 是从 scrcpy v3.3.4 源码打补丁后本地编译（91,837B），与官方 3.3.4 协议兼容；不匹配时立刻回退 adb + 原版 jar。升级 scrcpy 版本需要重新打补丁（补丁在 `docs/` 里记录，见 commit）。
-- **安全**：server 反向连宿主，监听 socket 绑定 0.0.0.0 临时端口且仅本次会话；接受顺序固定（video/control），未知连接应立即关闭（待补：来源 IP 白名单 = 设备 IP）。
+- **自定义 server jar**：升级 scrcpy 版本需同步重打 direct 补丁并更新 `vendor/scrcpy-server-direct` 与 `serverVersion`。
 - **防火墙**：macOS 可能弹允许 Node 入站；被拒时自动回退 adb。
-- **IP 变化**：每次会话用 `detectHostIp(serial)` 重新探测同网段 IPv4；探测失败回退 adb。
-
-## 7. 需要拍板
-
-1. 直连 TCP 是否作为默认（我会先把它设为配置 `scrcpyTransport=direct`，失败自动回退，你重启后就能体验）；
-2. 是否投入 P3 UDP（预计 1–2 天，收益主要是 p99 稳定）；
-3. UDP 分片是否投入（P3）与呈现收尾的优先级。
-
----
-
-## 8. 实施状态（2026-12-17 同步）
-
-- 已实施：局域网直连 TCP（server 反向连回宿主），由 config `scrcpyTransport: "direct"` 开启，失败自动回退 adb（默认仍是 `adb`）；`/remote/scrcpy` 可见会话 `transport`。注意插件入口只读 config 的 `scrcpyTransport`，`ROKID_REMOTE_SCRCPY_TRANSPORT` 仅在直接构造 session 时生效。
-- 已实施：客户端画布等比「完整显示」+「1:1」切换（1.2.0 / 1.5.0），不再只按宽度铺满。
-- 未做：§5 P1 的 rAF 对齐 / 离屏绘制、P2 编码参数二次调优、P3 UDP 传输、P4 外部测量。
+- **同网段要求**：跨网段/多网卡可能探测到不可达地址，自动回退 adb。
+- **IP 变化**：每次会话重新探测宿主同网段 IPv4；探测失败回退 adb。
+- **范围边界**：当前不包含 UDP 传输、设备端编码参数二次调优（CBR/baseline 等）与高速相机绝对延迟测量；客户端保持 WebCodecs + canvas 呈现。

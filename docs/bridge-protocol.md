@@ -121,8 +121,6 @@ adb forward --remove tcp:47654
 `camera.attach` 之后应该看到 `attached: true`，并且画面被 TSF 接管（位姿可被 `camera.set_pose` 驱动）；
 `camera.detach` 后恢复由 `RKCameraRig` 驱动。
 
-## 旧版（v1，HTTP）
+## 协议版本
 
-v1 是 HTTP 的 `GET /remote/health` + `POST /remote/tool`，已由 v2 取代；插件保留 `docs/bridge-protocol.md`
-历史版本只为对照。若目标是只实现了 v1 的 app，会收到 `bridge-timeout` / `bridge-bad-response`，
-不会静默成功。
+当前协议为 v2（WebSocket）。若目标 app 只实现了旧版 HTTP 接口，会收到 `bridge-timeout` / `bridge-bad-response`，不会静默成功。

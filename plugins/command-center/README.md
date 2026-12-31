@@ -6,7 +6,7 @@ Rokid Remote Command Center —— DSH 插件：通用命令注册表。
 - agent 工具 `rokid_remote_command`：list 查看注册表，run 运行一条命令并拿输出，status/stop 跟进；
   agent 只能运行注册表里的命令，不能执行任意 shell。
 - 数据：`~/.rokid-remote/commands.json`（`ROKID_REMOTE_COMMAND_FILE` 可覆盖）；首次启动用
-  `seed/commands.json` 播种（移植自 master_autotest 的 ADB/CMD 33 条）。
+  `seed/commands.json` 播种（当前 32 条 ADB/CMD 种子）。
 - ADB 命令自动在 `adb` 后插入 `-s <serial>`（注册表里有全局 serial 设置）；
   命令模板里的 `{key}` 用参数替换，缺参数会明确报错而不是静默跑错命令。
 
