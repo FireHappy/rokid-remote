@@ -373,7 +373,7 @@ export async function ensureAdbServerHealthy(options = {}) {
  *  3. 每轮都会重启 server 并带走上一轮连接，所以所有 reachable 设备每轮重新 connect；
  *  4. 全部成功立即停；3 轮仍失败如实返回，下次刷新继续重试，不无限循环。
  *  entries 会被原地更新；可把已知在线 TCP 设备标记 reconnectOnHeal:true 一并带上，
- *  避免重启时把它们踢掉（DEV-046）。 */
+ *  避免重启时把它们踢掉。 */
 export async function healAdbConnections(entries, options = {}) {
   const {
     connectImpl = connect,

@@ -862,7 +862,7 @@ test('scrcpy active: 后台宽限到期后同一隐藏 WS 复活 → 租约心�
     await waitFor(() => !sessions[0].running, 3000, '后台宽限到期停会话')
     assert.equal(service.state().entries.length, 1, '隐藏 WS 仍连着 → entry 保留')
     assert.equal(lease.read(streamKey)?.owner.id, 'DSH:1:a', '后台宽限到期租约仍保留')
-    // 同 WS 复活（不发新连接）→ 重新起会话，租约心跳必须重新武装（复核 F1）
+    // 同 WS 复活（不发新连接）→ 重新起会话，租约心跳必须重新武装
     const standbyBefore = a.texts.filter((m) => m && m.type === 'state' && m.state === 'standby').length
     a.send({ type: 'presence', visible: true, focused: true, interactAt: 200 })
     await waitFor(() => sessions.length === 2 && sessions[1].running, 3000, '同 WS 复活应重新起会话')

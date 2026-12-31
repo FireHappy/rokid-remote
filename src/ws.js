@@ -163,7 +163,7 @@ export function upgradeToWebSocket(req, socket, head, handlers = {}) {
       }
       socket.end()
       // 把关闭码/原因透给上层：hub 用 'hidden' 区分「窗口隐藏」与「失焦/切源」，
-      // 隐藏时立即释放上游，失焦仍保留宽限期以便秒切。
+      // 隐藏时上游进入后台宽限，失焦仍保留常规宽限期以便秒切。
       handlers.onClose && handlers.onClose({ code, reason: String(reason) })
     },
     get readyState() {

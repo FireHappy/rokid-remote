@@ -144,7 +144,7 @@ test('客户端「显示」来源：MRC 设备默认 mrc:gray，显式选择按�
   // 显式选过的 MRC 策略保留；非 MRC 设备不采纳 mrc 来源
   assert.equal(exports.resolveSourceForDevice('mrc:rgb', true), 'mrc:rgb')
   assert.equal(exports.resolveSourceForDevice('mrc:gray', false), 'scrcpy')
-  // 显式 scrcpy display 保留；旧版遗留的裸 scrcpy 视为没选过 → MRC 设备回到默认 MRC
+  // 显式 scrcpy display 保留；未带显式前缀的裸 scrcpy 视为没选过 → MRC 设备回到默认 MRC
   assert.equal(exports.resolveSourceForDevice('scrcpy:41', true), 'scrcpy:41')
   assert.equal(exports.resolveSourceForDevice('scrcpy', true), 'mrc:gray')
 

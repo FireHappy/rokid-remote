@@ -13,7 +13,7 @@
 //   POST /remote/command/stop             { runId }
 //
 // 注册表默认落盘 ~/.rokid-remote/commands.json（ROKID_REMOTE_COMMAND_FILE 可覆盖）。
-// 命令来自种子（master_autotest 的 ADB/CMD 33 条）或 UI/工具写入；不做任意
+// 命令来自种子（master_autotest 的 ADB/CMD 32 条）或 UI/工具写入；不做任意
 // shell 透传，agent 只能运行注册表里已有的命令。
 
 import { CommandCenter } from './core.js'
