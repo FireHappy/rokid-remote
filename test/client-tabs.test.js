@@ -219,7 +219,7 @@ test('客户端「显示」来源同步：设备端真相同步后持久化，�
 })
 
 
-test('客户端 DSH 0.4 入口：登记原生 sidebarRightTabs 类型 + sidebar.panellist/main + tab 槽，并在 dispose 清理', () => {
+test('客户端 DSH 0.4 入口：登记原生 sidebarRightTabs 类型 + tab 槽，不注册左侧栏 sidebar.panellist/main，并在 dispose 清理', () => {
   const { exports } = loadClient({ search: '?panel=left-rail' })
   const registrations = []
   const cleanups = []
@@ -268,27 +268,10 @@ test('客户端 DSH 0.4 入口：登记原生 sidebarRightTabs 类型 + sidebar.
 
   assert.deepEqual(Array.from(exports.inject), ['slots', 'sidebarRight', 'sidebarRightTabs'], '插件声明注入 DSH 0.4 原生右侧栏服务')
 
-  const left = registrations.find((item) => item.options.name === 'sidebar.panellist')
-  assert.ok(left, '应注册 DSH 左侧栏面板入口 sidebar.panellist')
-  assert.equal(left.options.id, 'rokid-remote')
-  assert.equal(left.options.label, 'Rokid Remote')
-  assert.equal(left.options.order, 20)
-  assert.equal(typeof left.component, 'function')
-  const iconVNode = left.component({ size: 18, active: true })
-  assert.ok(iconVNode && iconVNode.props && iconVNode.props.size === 18, '图标组件接收宿主传入的 size')
-
-  const main = registrations.find((item) => item.options.name === 'main' && item.options.key === 'rokid-remote')
-  assert.ok(main, '应注册 main keyed 全局面板（与左侧栏 id 对应）')
-  assert.equal(typeof main.component, 'function')
-  const mainVNode = main.component({})
-  assert.equal(mainVNode.type, 'div', 'main 面板外层应渲染容器')
-  const outerChildren = mainVNode.props.children
-  const inner = Array.isArray(outerChildren) ? outerChildren[0] : outerChildren
-  const innerChildren = inner && inner.props && inner.props.children
-  const panelVNode = Array.isArray(innerChildren) ? innerChildren[0] : innerChildren
-  assert.ok(panelVNode && panelVNode.props, 'main 面板内部应渲染 RokidRemotePanel')
-  assert.equal(panelVNode.props.panelKey, 'rokid-remote-main', '全局面板应使用稳定 panelKey 而非随机 tab 会话')
-  assert.equal(panelVNode.props.sessionId, '')
+  assert.equal(registrations.some((item) => item.options.name === 'sidebar.panellist'), false,
+    '不应注册 DSH 左侧栏面板入口 sidebar.panellist（Rokid Remote 不出现在侧栏 / 更多菜单）')
+  assert.equal(registrations.some((item) => item.options.name === 'main' && item.options.key === 'rokid-remote'), false,
+    '不应注册 main keyed 全局面板（跟随 sidebar.panellist 一起移除）')
 
   // DSH 0.4 原生右侧栏类型与引导入口
   assert.equal(tabTypes.length, 1, '应通过 sidebarRightTabs 登记原生页签类型')
