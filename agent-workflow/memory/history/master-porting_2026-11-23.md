@@ -12,4 +12,4 @@
   - `fake-adb.mjs` 需支持 `getprop`/`dumpsys display`/`wm size` 分支并记录 argv，才能断言 `display_id=` 真的进了 server 参数。
   - DSH 侧栏页签需重启/刷新页面才可见；服务端路由注册可用 `curl /orbit/state` 返回 403（认证围栏）验证插件已加载。
 - 验证：`awf verify DEV-001` PASS（node --check ×5 + `node --test "test/*.test.js"` 24/24）；安装后 `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:63155/orbit/state` → 403。
-- 关联任务：tasks/dev/current/DEV-001.md（review）。
+- 关联任务：tasks/current/DEV-001.md（review）。

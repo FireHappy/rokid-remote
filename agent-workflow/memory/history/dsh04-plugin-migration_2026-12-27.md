@@ -19,7 +19,7 @@ DSH 从 0.3 升级到 0.4.0-rc.1 后，`rokid-remote@1.9.0` 被 `plugin_manager`
 - `node --check` 4 个入口；`node --test "test/*.test.js"`：164 pass / 164 total；`./agent-workflow/check_workflow.sh` 通过；`awf verify DEV-054` PASS。
 - 独立只读 child reviewer（reviewer-dev054，基线 `4236ef8`）复核 PASS，仅留动态 aria-pressed 单测非阻塞改进项。
 - 真实 DSH 0.4.0-rc.1：`plugin_manager set_bundle rokid-remote=true` 返回 `applied`；`list_plugins` 显示 `enabled=true`、`fiberPhase=active`；`list_bundles` 无 `error`（incompatible-version 消失）。
-- UI 实际点击标题栏 Rokid Remote 按钮打开右栏页签，RMX5010（192.168.3.3:5555）scrcpy 实时画面 2780×1264、72fps、丢 0，重置/1:1/截屏/录屏控件可用。证据：`agent-workflow/tasks/dev/done/DEV-054-ui-open.webp`。
+- UI 实际点击标题栏 Rokid Remote 按钮打开右栏页签，RMX5010（192.168.3.3:5555）scrcpy 实时画面 2780×1264、72fps、丢 0，重置/1:1/截屏/录屏控件可用。证据：`agent-workflow/tasks/done/DEV-054-ui-open.webp`。
 
 ## 踩坑
 
@@ -29,5 +29,5 @@ DSH 从 0.3 升级到 0.4.0-rc.1 后，`rokid-remote@1.9.0` 被 `plugin_manager`
 
 ## 关联
 
-- 任务：`agent-workflow/tasks/dev/done/DEV-054.md`（状态 done，完成日期 2026-12-27）。
+- 任务：`agent-workflow/tasks/done/DEV-054.md`（状态 done，完成日期 2026-12-27）。
 - 合入合并提交：`025897a`（main，其后 awf 自动账本提交 `4394114`）；实现 commit：`4236ef8`。

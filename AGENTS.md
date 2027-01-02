@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:1a962634 -->
+<!-- awf:begin v1 digest:c9ce0aa4 -->
 # Rokid Remote
 
 DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
@@ -8,7 +8,7 @@ DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
 ## 入口
 
 - 开工前运行 `awf guide`（机读 `awf guide --json`；按需用 `awf guide --help` 查看主题）。
-- 项目事实：`agent-workflow/project.yaml`；改后运行 `awf bootstrap` 刷新本受控区块（区块外可自由编辑）。
+- 项目事实：`agent-workflow/project.yaml`；改后运行 `awf worker bootstrap` 刷新本受控区块（区块外可自由编辑）。
 
 ## 兜底（CLI 不可用时）
 
@@ -20,4 +20,4 @@ DSH 插件：scrcpy 投屏 + UXR 测试模式交互与相机父级控制
 
 ## Workflow v2 精简说明
 
-实现完成 → Worker 自测 → 独立 child reviewer 返回 PASS/FAIL + 简短理由 → 自动合入。review-record、评审基线冻结、delta 重锚和 rebase/ff-only 不再是强制门禁；历史记录保持兼容展示。awf merge 使用普通 `git merge --no-ff`，自动刷新账本投影。Worker 派发消息自动带【时间纪律】前缀，可用 `AWF_PEER_TIME_DISCIPLINE=0` 关闭。
+实现完成 → Worker 自测 → 独立 child reviewer 返回 PASS/FAIL + 简短理由 → 自动合入。review-record、评审基线冻结、delta 重锚和 rebase/ff-only 不再是强制门禁；历史记录保持兼容展示。awf task merge 使用普通 `git merge --no-ff`，自动刷新账本投影。Worker 派发消息自动带【时间纪律】前缀，可用 `AWF_PEER_TIME_DISCIPLINE=0` 关闭。
